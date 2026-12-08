@@ -93,3 +93,10 @@ alter table public.settings enable row level security;
 
 -- Photos (reports and organisation pictures). Public read so <img> tags work; only the server uploads.
 insert into storage.buckets (id, name, public) values ('photos', 'photos', true) on conflict (id) do nothing;
+
+-- The server's service-role key needs explicit access (newer Supabase projects don't grant it automatically).
+-- anon/authenticated get nothing: the browser never talks to these tables directly.
+grant usage on schema public to service_role;
+grant all on all tables in schema public to service_role;
+alter default privileges in schema public grant all on tables to service_role;
+revoke all on all tables in schema public from anon, authenticated;
