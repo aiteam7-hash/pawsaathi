@@ -15,3 +15,25 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+# AGENTS.md: rules for every coding agent
+
+PawSaathi is a hackathon prototype for AI-assisted animal rescue coordination. Read `docs/PRD.md`, `docs/AI_SPEC.md`, `docs/ARCHITECTURE.md` and `docs/DECISIONS.md` before changing behaviour.
+
+## Non-negotiables
+- The AI **suggests**; code and humans decide. The LLM never sets priority, sends requests, changes status or links duplicates.
+- The original report (text, photo, location) is saved before AI runs and never edited.
+- An AI failure must never lose or hide a report. It falls back to "needs info" / manual review.
+- Every AI output in the UI is labelled as a suggestion, not a veterinary diagnosis.
+- Keep *Recommended*, *Request sent* and *Confirmed* visually and textually distinct.
+- Missing information is never treated as "safe".
+- No auto-merge of duplicates; a human links them, and linking is reversible.
+- No AI-generated care or treatment advice. Safety guidance comes only from `lib/safety.ts` (fixed text).
+- Orgs, phone numbers and seeded incidents are fictional and marked as demo.
+
+## Code rules
+- Business logic lives in `lib/` as plain functions. Route handlers stay thin: parse with Zod, call lib, return.
+- Every state change goes through `lib/workflow.ts` and appends an event.
+- AI calls are server-only. Never expose `ANTHROPIC_API_KEY` to the client.
+- Add or adjust a unit test in `lib/*.test.ts` when you change triage, matching, duplicates or workflow.
+- Before finishing, run `npm run lint`, `npx tsc --noEmit`, `npm test` and `npm run build`.
+- Every user action needs loading, success and error feedback. Status needs a text label, never colour alone.
