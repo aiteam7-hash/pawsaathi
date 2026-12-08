@@ -18,7 +18,7 @@ const WEEK = 7 * 24 * 3600;
 type SessionPayload = { email: string; name?: string; picture?: string };
 type DevicePayload = { email: string; cv: number };
 
-export const adminEmails = () => (process.env.ADMIN_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+export const adminEmails = () => (process.env.ADMIN_EMAILS ?? "").split(/[,;\s]+/).map((e) => e.trim().replace(/^["']|["']$/g, "").toLowerCase()).filter(Boolean);
 export const isAdminEmail = (email: string) => adminEmails().includes(email.toLowerCase());
 
 const cookieOpts = (maxAge: number) => ({ httpOnly: true, sameSite: "lax" as const, secure: process.env.NODE_ENV === "production", path: "/", maxAge });

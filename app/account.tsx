@@ -39,14 +39,15 @@ let sb: SupabaseClient | null = null;
 export function supabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL, key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (!url || !key) return null;
-  return (sb ??= createClient(url, key, { auth: { flowType: "pkce", detectSessionInUrl: true, persistSession: true } }));
+  return (sb ??= createClient(url, key, { auth: { flowType: "pkce", detectSessionInUrl: false, persistSession: true } }));
 }
 
 export async function signInWithGoogle(as: "org" | "user", next?: string) {
   const client = supabase();
   if (!client) throw new Error("Google sign-in isn't configured yet");
-  const q = new URLSearchParams({ as, ...(next ? { next } : {}) });
-  const { error } = await client.auth.signInWithOAuth({ provider: "google", options: { redirectTo: `${location.origin}/auth/callback?${q}`, queryParams: { prompt: "select_account" } } });
+  // Keep the redirect URL plain (no query string) so it exactly matches Supabase's allow-list; remember the rest here.
+  try { sessionStorage.setItem("ps:signin", JSON.stringify({ as, next })); } catch {}
+  const { error } = await client.auth.signInWithOAuth({ provider: "google", options: { redirectTo: `${location.origin}/auth/callback`, queryParams: { prompt: "select_account" } } });
   if (error) throw error;
 }
 
@@ -54,6 +55,29 @@ export async function signOut() {
   await fetch("/api/auth/session", { method: "DELETE" });
   await supabase()?.auth.signOut({ scope: "local" }).catch(() => undefined);
   refreshMe();
+}
+
+/** What the person chose before going to Google (citizen/organisation, and where they were heading). */
+export function takeSigninIntent(): { as?: string; next?: string } {
+  try {
+    const v = JSON.parse(sessionStorage.getItem("ps:signin") ?? "{}");
+    sessionStorage.removeItem("ps:signin");
+    return v;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * If Supabase falls back to the Site URL (e.g. the callback URL isn't allow-listed), Google's ?code= lands on
+ * another page. Forward it to the callback so the sign-in still completes.
+ */
+export function OAuthCodeForwarder() {
+  useEffect(() => {
+    const q = new URLSearchParams(location.search);
+    if ((q.has("code") || location.hash.includes("access_token")) && location.pathname !== "/auth/callback") location.replace(`/auth/callback${location.search}${location.hash}`);
+  }, []);
+  return null;
 }
 
 /** Where a signed-in person should land. */

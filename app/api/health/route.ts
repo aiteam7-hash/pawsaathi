@@ -1,3 +1,4 @@
+import { adminEmails } from "@/lib/auth";
 import { authConfig } from "@/lib/authConfig";
 import { aiStatus } from "@/lib/llm";
 import { mailConfigured } from "@/lib/mail";
@@ -11,7 +12,8 @@ export async function GET() {
     supabaseAnonKey: env("NEXT_PUBLIC_SUPABASE_ANON_KEY"),
     supabaseServiceKey: env("SUPABASE_SERVICE_ROLE_KEY"),
     sessionSecret: (process.env.SESSION_SECRET ?? "").length >= 32,
-    adminEmails: env("ADMIN_EMAILS"),
+    adminEmails: adminEmails().length, // how many, never which
+
     appUrl: env("APP_URL"),
     database: supabaseConfigured() ? "supabase" : "local file (won't work on Vercel)",
     signIn: authConfig(),

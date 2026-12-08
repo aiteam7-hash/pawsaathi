@@ -3,7 +3,7 @@ import { Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
-import { homeFor, supabase } from "../../account";
+import { homeFor, supabase, takeSigninIntent } from "../../account";
 
 export default function CallbackPage() {
   return <Suspense><Callback /></Suspense>;
@@ -26,7 +26,11 @@ function Callback() {
       if (oauthError) return setError(oauthError);
       let session = null;
       const code = params.get("code");
-      if (code) session = (await client.auth.exchangeCodeForSession(code)).data.session;
+      if (code) {
+        const ex = await client.auth.exchangeCodeForSession(code);
+        if (ex.error) console.error("[auth] code exchange:", ex.error.message);
+        session = ex.data.session;
+      }
       for (let i = 0; !session && i < 10; i++) {
         session = (await client.auth.getSession()).data.session;
         if (!session) await new Promise((r) => setTimeout(r, 300));
@@ -36,7 +40,11 @@ function Callback() {
       await client.auth.signOut({ scope: "local" }).catch(() => undefined);
       if (!r.ok) return setError((await r.json().catch(() => ({}))).error ?? "Sign-in failed");
       const { me } = await fetch("/api/auth/me", { cache: "no-store" }).then((x) => x.json());
-      window.location.replace(params.get("next") || homeFor(me, params.get("as")));
+      if (!me) return setError("Signed in with Google, but the server couldn't start your session. Please try again.");
+      const intent = takeSigninIntent();
+      const next = intent.next || params.get("next");
+      // Don't send a non-admin to /admin just because they started there.
+      window.location.replace(next && !(next.startsWith("/admin") && me.role !== "admin") ? next : homeFor(me, intent.as ?? params.get("as")));
     })().catch((e) => setError(e instanceof Error ? e.message : "Sign-in failed"));
   }, [params, router]);
 
