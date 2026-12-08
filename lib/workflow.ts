@@ -3,14 +3,15 @@ import type { Analysis, CreateIncidentInput } from "./schemas";
 
 export class WorkflowError extends Error {}
 
-const OPEN: Status[] = ["new", "request_sent", "accepted", "en_route", "on_site"];
+export const OPEN: Status[] = ["new", "request_sent", "accepted", "en_route", "on_site", "in_treatment"];
 export const isOpen = (s: Status) => OPEN.includes(s);
 
 // Allowed moves for the org that accepted the case.
 export const NEXT: Partial<Record<Status, Status[]>> = {
-  accepted: ["en_route", "on_site", "cannot_locate"],
+  accepted: ["en_route", "on_site", "in_treatment", "cannot_locate"], // in_treatment: animal brought straight in
   en_route: ["on_site", "cannot_locate"],
-  on_site: ["resolved", "cannot_locate"],
+  on_site: ["in_treatment", "resolved", "cannot_locate"],
+  in_treatment: ["resolved"],
 };
 
 export function newCode(existing: Set<string>) {
@@ -69,9 +70,10 @@ export function applyAction(inc: Incident, action: Exclude<Action, { type: "retr
       if (inc.assignedOrgId) throw new WorkflowError("An organisation has already accepted this case");
       if (inc.requests.some((r) => r.orgId === action.orgId && r.status === "sent")) throw new WorkflowError("A request to this organisation is already waiting");
       const name = orgName(action.orgId);
-      inc.requests.push({ orgId: action.orgId, sentAt: at, status: "sent" });
+      const by = action.actor ?? "Reporter";
+      inc.requests.push({ orgId: action.orgId, sentAt: at, sentBy: by, status: "sent" });
       inc.status = "request_sent";
-      log(action.actor ?? "Reporter", "request_sent", `Rescue request sent to ${name}`);
+      log(by, "request_sent", `Rescue request sent to ${name}`);
       return;
     }
     case "respond_request": {
@@ -86,8 +88,9 @@ export function applyAction(inc: Incident, action: Exclude<Action, { type: "retr
         inc.status = "accepted";
         log(name, "accepted", `${name} confirmed it will respond`);
       } else {
+        if (action.reason) req.declineReason = action.reason;
         if (!inc.requests.some((r) => r.status === "sent")) inc.status = "new";
-        log(name, "declined", `${name} can't take this case`);
+        log(name, "declined", `${name} can't take this case${action.reason ? `: ${action.reason}` : ""}`);
       }
       return;
     }
@@ -95,7 +98,21 @@ export function applyAction(inc: Incident, action: Exclude<Action, { type: "retr
       if (inc.assignedOrgId !== action.orgId) throw new WorkflowError("Only the organisation that accepted the case can update it");
       if (!NEXT[inc.status]?.includes(action.status)) throw new WorkflowError(`Can't move from ${inc.status} to ${action.status}`);
       inc.status = action.status;
-      log(orgName(action.orgId), action.status, action.note);
+      const name = orgName(action.orgId);
+      if (action.status === "in_treatment") (inc.treatment ??= []).push({ stage: "admitted", at, by: name, note: action.note });
+      log(name, action.status, action.note);
+      return;
+    }
+    case "treatment_update": {
+      if (inc.assignedOrgId !== action.orgId) throw new WorkflowError("Only the treating organisation can update treatment");
+      if (inc.status !== "in_treatment") throw new WorkflowError("The animal isn't admitted for treatment");
+      const name = orgName(action.orgId);
+      (inc.treatment ??= []).push({ stage: action.stage, at, by: name, note: action.note });
+      log(name, "treatment", `Treatment: ${action.stage}${action.note ? `: ${action.note}` : ""}`);
+      if (action.stage === "discharged") {
+        inc.status = "resolved"; // discharge ends the case
+        log(name, "resolved", "Discharged after treatment");
+      }
       return;
     }
     case "override_priority": {

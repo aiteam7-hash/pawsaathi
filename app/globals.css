@@ -2,17 +2,26 @@
 
 @theme inline {
   --font-sans: var(--font-geist-sans), system-ui, sans-serif;
-  --font-display: var(--font-bricolage), var(--font-geist-sans), system-ui, sans-serif;
+  --font-display: var(--font-serif), Georgia, serif;
 }
 
 html {
   -webkit-tap-highlight-color: transparent;
 }
 
-h1, .font-display {
-  font-family: var(--font-bricolage), var(--font-geist-sans), sans-serif;
-  letter-spacing: -0.02em;
+/* Keyboard focus is always visible, even where a component sets outline-none. */
+:focus-visible {
+  outline: 2px solid #14b8a6 !important;
+  outline-offset: 2px;
 }
+
+/* Serif is reserved for public-facing headlines; dashboards stay in Geist with tabular numbers. */
+.font-display {
+  font-family: var(--font-serif), Georgia, serif;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+}
+.tabular { font-variant-numeric: tabular-nums; }
 
 /* AI "reading the photo" scan line */
 @keyframes scan {

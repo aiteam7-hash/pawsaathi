@@ -1,27 +1,24 @@
 "use client";
 import { Command } from "cmdk";
-import { Bell, BellOff, Check, Command as CmdIcon, Keyboard, Map as MapIcon, Moon, RotateCcw, Search, Send, Sun, X, Zap } from "lucide-react";
+import { Bell, BellOff, Check, Command as CmdIcon, ExternalLink, Keyboard, Map as MapIcon, RotateCcw, Search, Send, X, Zap } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { LEVELS, type Level, type Org, type Status } from "@/lib/schemas";
+import { LEVELS, type Level, type Org } from "@/lib/schemas";
 import { LEVEL_LABEL, QUESTIONS } from "@/lib/triage";
 import type { IncidentView } from "@/lib/view";
-import { NEXT } from "@/lib/workflow";
-import { AiCard, Brand, btn, Card, LevelBadge, LiveDot, NumberTicker, postAction, SourceTag, SPECIES_ICON, STATUS_TEXT, StatusBadge, timeAgo, Timeline, usePoll } from "../ui";
+import { OPEN } from "@/lib/workflow";
+import { AiCard, AppShell, btn, FindingList, fmtDuration, LevelBadge, LiveDot, NumberTicker, OriginalAndTranslation, PhotoEvidence, postAction, ResponderBrief, SourceTag, SPECIES_ICON, STATUS_TEXT, StatusBadge, timeAgo, Timeline, TREATMENT_LABEL, TreatmentTrack, usePoll } from "../ui";
+import { ActivityFeed, CopilotPanel } from "./Copilot";
 
-const MapView = dynamic(() => import("./MapView"), { ssr: false, loading: () => <div className="grid h-[600px] place-items-center rounded-2xl bg-stone-100 text-stone-500 dark:bg-white/5">Loading 3D map…</div> });
+const MapView = dynamic(() => import("./MapView"), { ssr: false, loading: () => <div className="grid h-[640px] place-items-center rounded-xl bg-slate-100 text-slate-500">Loading satellite map…</div> });
 
 type Data = { incidents: IncidentView[]; orgs: Org[]; now: number };
-const OPEN: Status[] = ["new", "request_sent", "accepted", "en_route", "on_site"];
+type View = "queue" | "map" | "dispatch" | "partners";
 const SURGE_SIZE = 10;
-
-// Dashboard theme lives in localStorage; read through an external store so server and client agree.
-const THEME_EVENT = "pawsaathi-theme";
-const subscribeTheme = (cb: () => void) => { window.addEventListener(THEME_EVENT, cb); return () => window.removeEventListener(THEME_EVENT, cb); };
-const setTheme = (dark: boolean) => { localStorage.setItem("dash-theme", dark ? "dark" : "light"); window.dispatchEvent(new Event(THEME_EVENT)); };
+const COORDINATOR = "Coordinator";
 
 function beep() {
   const ctx = new AudioContext();
@@ -34,36 +31,57 @@ function beep() {
   o.stop(ctx.currentTime + 0.25);
 }
 
+const median = (xs: number[]) => {
+  if (!xs.length) return undefined;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)];
+};
+
+/** Every request ever sent, flattened across cases: the coordinator's dispatch log. */
+function dispatchRows(incidents: IncidentView[], now: number) {
+  return incidents.flatMap((inc) =>
+    inc.requests.map((r) => ({
+      inc, r,
+      waitedMs: (r.respondedAt ? Date.parse(r.respondedAt) : now) - Date.parse(r.sentAt),
+    })),
+  ).sort((a, b) => b.r.sentAt.localeCompare(a.r.sentAt));
+}
+
 export default function Dashboard() {
   const { data, error: loadError, reload: load } = usePoll<Data>("/api/incidents", 6_000);
-  const dark = useSyncExternalStore(subscribeTheme, () => localStorage.getItem("dash-theme") === "dark", () => false);
-  const [viewAs, setViewAs] = useState(""); // "" = coordinator view across all orgs
-  const [mineOnly, setMineOnly] = useState(true);
   const [selectedId, setSelectedId] = useState<string>();
-  const [tab, setTab] = useState<"queue" | "map">("queue");
+  const [view, setView] = useState<View>("queue");
   const [levels, setLevels] = useState<Set<Level>>(new Set());
   const [statusFilter, setStatusFilter] = useState<"open" | "closed" | "all">("open");
   const [surging, setSurging] = useState(0);
   const [sound, setSound] = useState(false);
   const [palette, setPalette] = useState(false);
 
-  const org = data?.orgs.find((o) => o.id === viewAs);
-  const actor = org?.name ?? "Coordinator";
-
   const visible = useMemo(() => {
     if (!data) return [];
     return data.incidents
       .filter((i) => !i.duplicateOf)
       .filter((i) => (statusFilter === "all" ? true : statusFilter === "open" ? OPEN.includes(i.status) : !OPEN.includes(i.status)))
-      .filter((i) => !levels.size || levels.has(i.triage.level))
-      .filter((i) => !org || !mineOnly || i.assignedOrgId === org.id || i.requests.some((r) => r.orgId === org.id && r.status !== "declined"));
-  }, [data, statusFilter, levels, org, mineOnly]);
+      .filter((i) => !levels.size || levels.has(i.triage.level));
+  }, [data, statusFilter, levels]);
 
   const selected = data?.incidents.find((i) => i.id === selectedId) ?? visible[0];
-  const openCases = data?.incidents.filter((i) => !i.duplicateOf && OPEN.includes(i.status)) ?? [];
-  const waiting = openCases.flatMap((i) => i.requests.filter((r) => r.status === "sent"));
+  const openCases = useMemo(() => data?.incidents.filter((i) => !i.duplicateOf && OPEN.includes(i.status)) ?? [], [data]);
+  const rows = useMemo(() => (data ? dispatchRows(data.incidents, data.now) : []), [data]);
+  const kpi = useMemo(() => {
+    const waiting = rows.filter((x) => x.r.status === "sent" && OPEN.includes(x.inc.status));
+    return {
+      open: openCases.length,
+      critical: openCases.filter((i) => i.triage.level === "critical").length,
+      waiting: waiting.length,
+      overdue: waiting.filter((x) => x.r.overdue).length,
+      treatment: openCases.filter((i) => i.status === "in_treatment").length,
+      medianResponse: median(rows.filter((x) => x.r.status === "accepted").map((x) => x.waitedMs)),
+      declined: rows.filter((x) => x.r.status === "declined").length,
+    };
+  }, [rows, openCases]);
 
-  // Announce new critical cases (toast + optional beep). Runs on data refresh; first load is silent.
+  // Announce new critical cases (toast + optional beep). First load is silent.
   const seen = useRef<Set<string> | null>(null);
   useEffect(() => {
     if (!data) return;
@@ -71,7 +89,8 @@ export default function Dashboard() {
     if (seen.current) {
       for (const i of data.incidents) {
         if (seen.current.has(i.id) || i.triage.level !== "critical") continue;
-        toast.error(`New critical case ${i.code}`, { description: i.report.description.slice(0, 90), action: { label: "Open", onClick: () => setSelectedId(i.id) } });
+        const auto = i.requests.find((r) => r.sentBy === "Auto-dispatch");
+        toast.error(`New critical case ${i.code}`, { description: auto ? `Auto-dispatched to ${auto.orgName}` : i.report.description.slice(0, 90), action: { label: "Open", onClick: () => { setView("queue"); setSelectedId(i.id); } } });
         if (sound) beep();
       }
     }
@@ -97,19 +116,21 @@ export default function Dashboard() {
     load();
   };
 
+  const open = useCallback((id: string) => { setView("queue"); setStatusFilter("all"); setSelectedId(id); }, []);
+
   const acceptSelected = useCallback(async () => {
-    const req = selected?.requests.find((r) => r.status === "sent" && (!viewAs || r.orgId === viewAs));
-    if (!selected || !req) return toast("Nothing to accept on this case");
+    const req = selected?.requests.find((r) => r.status === "sent");
+    if (!selected || !req) return toast("Nothing waiting on this case");
     try {
       await postAction(selected.id, { type: "respond_request", orgId: req.orgId, accept: true });
       await load();
-      toast.success(`${req.orgName} accepted ${selected.code}`);
+      toast.success(`${req.orgName} accepted ${selected.code} (simulated)`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not accept");
     }
-  }, [selected, viewAs, load]);
+  }, [selected, load]);
 
-  // Keyboard: J/K move through the queue, A accepts, ⌘K or / opens the command palette.
+  // Keyboard: J/K move through the queue, A simulates the partner accepting, ⌘K or / opens search.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette((p) => !p); return; }
@@ -125,165 +146,281 @@ export default function Dashboard() {
     return () => window.removeEventListener("keydown", onKey);
   }, [visible, selected, palette, acceptSelected]);
 
-  // keep the selected row in view when moving with the keyboard
   useEffect(() => {
     if (selected) document.getElementById(`row-${selected.id}`)?.scrollIntoView({ block: "nearest" });
   }, [selected]);
 
   return (
-    <div className={`flex flex-1 flex-col ${dark ? "dash-dark bg-[#061113] text-stone-100" : ""}`}>
-      <header className="sticky top-0 z-[1000] border-b border-stone-200 bg-white/90 backdrop-blur dark:border-white/10 dark:bg-[#061113]/90">
-        <div className="mx-auto flex max-w-[1400px] flex-wrap items-center gap-3 px-4 py-3">
-          <Link href="/"><Brand dark={dark} /></Link>
-          <span className="text-stone-400">/</span>
-          <h1 className="text-base font-semibold">Rescue command centre</h1>
-          {openCases.some((i) => i.triage.level === "critical") && <span className="hidden items-center gap-1.5 text-xs text-red-600 sm:inline-flex dark:text-red-400"><LiveDot /> live</span>}
-          <div className="ml-auto flex flex-wrap items-center gap-2 text-sm">
-            <button className={btn.secondary} onClick={() => setPalette(true)} title="Search and commands (⌘K)"><Search className="h-4 w-4" /><span className="hidden lg:inline">Search</span><kbd className="hidden rounded border border-stone-300 px-1 text-[10px] lg:inline dark:border-white/20">⌘K</kbd></button>
-            <label className="flex items-center gap-1.5">
-              <span className="text-stone-500">Viewing as</span>
-              <select value={viewAs} onChange={(e) => { setViewAs(e.target.value); setSelectedId(undefined); }} className="max-w-52 rounded-lg border border-stone-300 bg-white px-2 py-1.5 dark:border-white/15 dark:bg-[#0c1a1d]">
-                <option value="">Coordinator (all orgs)</option>
-                {data?.orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-              </select>
-            </label>
-            {org && <label className="flex items-center gap-1"><input type="checkbox" checked={mineOnly} onChange={(e) => setMineOnly(e.target.checked)} /> Only ours</label>}
-            <button className={`${btn.secondary} border-amber-400 text-amber-800 dark:border-amber-500/50 dark:text-amber-300`} onClick={surge} disabled={!!surging} title="Stage 10 reports arriving over ~20 seconds">
-              <Zap className="h-4 w-4" /> {surging ? `Incoming ${surging}/${SURGE_SIZE}…` : "Simulate surge"}
+    <AppShell
+      active="/dashboard"
+      title={<span className="inline-flex items-center gap-2">Command centre {kpi.critical > 0 && <span className="inline-flex items-center gap-1.5 text-xs font-normal text-red-600"><LiveDot /> {kpi.critical} critical</span>}</span>}
+      subtitle="Coordinator view across every partner, Bengaluru pilot"
+      actions={
+        <>
+          <button className={btn.secondary} onClick={() => setPalette(true)} title="Search cases and commands (⌘K)"><Search className="h-4 w-4" /><span className="hidden xl:inline">Search</span><kbd className="hidden rounded border border-slate-300 px-1 text-[10px] xl:inline">⌘K</kbd></button>
+          <button className={`${btn.secondary} border-amber-400 text-amber-800`} onClick={surge} disabled={!!surging} title="Stage 10 reports arriving over about 20 seconds">
+            <Zap className="h-4 w-4" /> {surging ? `Incoming ${surging} of ${SURGE_SIZE}` : "Simulate surge"}
+          </button>
+          <button className={btn.secondary} onClick={() => setSound((s) => !s)} aria-pressed={sound} aria-label={sound ? "Mute critical alerts" : "Beep on critical cases"}>{sound ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}</button>
+          <button className={btn.secondary} onClick={reset} aria-label="Reset demo data"><RotateCcw className="h-4 w-4" /></button>
+        </>
+      }
+    >
+      {loadError && <p role="alert" className="mb-3 rounded-lg bg-red-50 p-2 text-center text-sm text-red-800">{loadError}</p>}
+
+      {/* KPI strip: every number is computed from stored data */}
+      <dl className="grid grid-cols-2 overflow-hidden rounded-xl border border-slate-200 bg-white sm:grid-cols-3 xl:grid-cols-6">
+        {[
+          { label: "Open cases", value: kpi.open },
+          { label: "Critical now", value: kpi.critical, tone: kpi.critical ? "text-red-600" : "" },
+          { label: "Waiting on a partner", value: kpi.waiting, hint: kpi.overdue ? `${kpi.overdue} past ${10} min` : "none overdue", tone: kpi.overdue ? "text-amber-600" : "" },
+          { label: "In treatment", value: kpi.treatment, tone: "text-indigo-600" },
+          { label: "Median partner response", text: kpi.medianResponse === undefined ? "–" : fmtDuration(kpi.medianResponse) },
+          { label: "Requests declined", value: kpi.declined },
+        ].map((k, i) => (
+          <div key={k.label} className={`p-4 ${i ? "border-l border-slate-100" : ""} border-b border-slate-100 xl:border-b-0`}>
+            <dt className="text-xs text-slate-500">{k.label}</dt>
+            <dd className={`tabular mt-1 text-2xl font-semibold ${k.tone ?? "text-slate-900"}`}>{k.text ?? <NumberTicker value={k.value ?? 0} />}</dd>
+            {k.hint && <p className="text-[11px] text-slate-500">{k.hint}</p>}
+          </div>
+        ))}
+      </dl>
+
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <div className="flex rounded-lg border border-slate-200 bg-white p-0.5 text-sm" role="group" aria-label="Command centre views">
+          {([["queue", "Live queue"], ["map", "Satellite map"], ["dispatch", "Dispatch log"], ["partners", "Partner performance"]] as [View, string][]).map(([v, label]) => (
+            <button key={v} aria-pressed={view === v} onClick={() => setView(v)} className={`rounded-md px-3 py-1.5 ${view === v ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"}`}>
+              {v === "map" && <MapIcon className="mr-1 inline h-3.5 w-3.5" />}{label}
             </button>
-            <button className={btn.secondary} onClick={() => setSound((s) => !s)} aria-pressed={sound} title="Beep on new critical cases">{sound ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}</button>
-            <button className={btn.secondary} onClick={() => setTheme(!dark)} title="Light / dark command centre">{dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}</button>
-            <button className={btn.secondary} onClick={reset} title="Reset demo data"><RotateCcw className="h-4 w-4" /></button>
-          </div>
+          ))}
         </div>
-        <p className="bg-amber-50 py-1 text-center text-[11px] text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">Simulated organisations and responses (demo login). AI assessments are suggestions, not diagnoses. Keys: J/K move · A accept · ⌘K search</p>
-      </header>
-
-      {loadError && <p role="alert" className="bg-red-50 p-2 text-center text-sm text-red-800">{loadError}</p>}
-
-      <main className="mx-auto grid w-full max-w-[1400px] flex-1 gap-4 p-4 lg:grid-cols-12">
-        <section className="space-y-3 lg:col-span-5">
-          <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-            {LEVELS.map((l) => {
-              const n = openCases.filter((i) => i.triage.level === l).length;
-              const on = levels.has(l);
-              return (
-                <button key={l} aria-pressed={on} aria-label={`${LEVEL_LABEL[l]}: ${n} open. Filter`} onClick={() => setLevels((s) => { const x = new Set(s); if (on) x.delete(l); else x.add(l); return x; })}
-                  className={`rounded-xl border p-2 text-left transition hover:-translate-y-0.5 ${on ? "border-stone-900 bg-white ring-2 ring-stone-900 dark:border-white dark:bg-white/10 dark:ring-white" : "border-stone-200 bg-white dark:border-white/10 dark:bg-white/5"}`}>
-                  <p className="font-display text-2xl font-bold"><NumberTicker value={n} /></p>
-                  <p className="flex items-center gap-1 text-[11px] text-stone-600 dark:text-stone-400"><span className={`h-1.5 w-1.5 rounded-full`} style={{ background: { critical: "#dc2626", high: "#f97316", needs_info: "#7c3aed", medium: "#f59e0b", low: "#10b981" }[l] }} />{LEVEL_LABEL[l]}</p>
-                </button>
-              );
-            })}
-            <div className="rounded-xl border border-sky-200 bg-sky-50 p-2 dark:border-sky-500/30 dark:bg-sky-500/10">
-              <p className="font-display text-2xl font-bold"><NumberTicker value={waiting.length} /></p>
-              <p className="text-[11px] text-sky-900 dark:text-sky-200">Awaiting reply{waiting.some((r) => r.overdue) && <b className="text-orange-700 dark:text-orange-300"> · {waiting.filter((r) => r.overdue).length} overdue</b>}</p>
+        {(view === "queue" || view === "map") && (
+          <>
+            <div className="flex flex-wrap gap-1" role="group" aria-label="Filter by urgency">
+              {LEVELS.map((l) => {
+                const n = openCases.filter((i) => i.triage.level === l).length;
+                const on = levels.has(l);
+                return (
+                  <button key={l} aria-pressed={on} onClick={() => setLevels((s) => { const x = new Set(s); if (on) x.delete(l); else x.add(l); return x; })}
+                    className={`tabular rounded-md border px-2 py-1 text-xs ${on ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-white text-slate-600"}`}>
+                    {LEVEL_LABEL[l]} {n}
+                  </button>
+                );
+              })}
             </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="flex rounded-xl border border-stone-300 bg-white p-0.5 text-sm dark:border-white/15 dark:bg-white/5">
-              {(["queue", "map"] as const).map((t) => (
-                <button key={t} onClick={() => setTab(t)} className={`flex items-center gap-1 rounded-lg px-3 py-1.5 capitalize ${tab === t ? "bg-stone-900 text-white dark:bg-white dark:text-stone-900" : ""}`}>
-                  {t === "map" && <MapIcon className="h-3.5 w-3.5" />}{t === "map" ? "3D map" : t}
-                </button>
-              ))}
-            </div>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)} className="rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-sm dark:border-white/15 dark:bg-[#0c1a1d]" aria-label="Status filter">
-              <option value="open">Open cases</option><option value="closed">Closed</option><option value="all">All</option>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)} className="ml-auto rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm" aria-label="Status filter">
+              <option value="open">Open cases</option><option value="closed">Closed</option><option value="all">All cases</option>
             </select>
-            <span className="ml-auto text-xs text-stone-500">{visible.length} shown · by priority</span>
+          </>
+        )}
+      </div>
+
+      <div className="mt-4">
+        {!data ? (
+          <div className="space-y-2">{[0, 1, 2, 3].map((i) => <div key={i} className="h-16 animate-pulse rounded-xl bg-slate-200/70" />)}</div>
+        ) : view === "map" ? (
+          <MapView incidents={visible} orgs={data.orgs} selected={selected?.id} onSelect={open} />
+        ) : view === "dispatch" ? (
+          <DispatchLog rows={rows} now={data.now} onOpen={open} />
+        ) : view === "partners" ? (
+          <PartnerPerformance orgs={data.orgs} incidents={data.incidents} rows={rows} />
+        ) : (
+          <div className="grid gap-4 lg:grid-cols-12">
+            <section className="lg:col-span-5 xl:col-span-4" aria-label="Case queue">
+              {visible.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-slate-500">No cases match these filters.</p>
+              ) : (
+                <motion.ol layout className="max-h-[calc(100vh-270px)] divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white">
+                  <AnimatePresence initial={false}>
+                    {visible.map((i, idx) => <QueueRow key={i.id} rank={idx + 1} inc={i} now={data.now} active={i.id === selected?.id} onClick={() => setSelectedId(i.id)} />)}
+                  </AnimatePresence>
+                </motion.ol>
+              )}
+            </section>
+            <section className="lg:col-span-7 xl:col-span-5">
+              {selected ? <Detail key={selected.id} inc={selected} data={data} reload={load} onSelect={setSelectedId} /> : <p className="text-slate-500">Select a case.</p>}
+            </section>
+            <aside className="grid content-start gap-4 lg:col-span-12 lg:grid-cols-2 xl:col-span-3 xl:grid-cols-1" aria-label="Copilot and activity">
+              <CopilotPanel incidents={data.incidents} openCount={openCases.length} now={data.now} onOpen={open} reload={load} />
+              <ActivityFeed incidents={data.incidents} now={data.now} onOpen={open} />
+            </aside>
           </div>
-
-          {!data ? <div className="space-y-2">{[0, 1, 2, 3].map((i) => <div key={i} className="h-20 animate-pulse rounded-2xl bg-stone-200/70 dark:bg-white/5" />)}</div> : tab === "map" ? (
-            <MapView incidents={visible} orgs={data.orgs} selected={selected?.id} onSelect={setSelectedId} dark={dark} />
-          ) : visible.length === 0 ? (
-            <p className="rounded-2xl border border-dashed border-stone-300 p-6 text-center text-stone-500">No cases match these filters.</p>
-          ) : (
-            <motion.ol layout className="max-h-[calc(100vh-260px)] space-y-2 overflow-y-auto pr-1">
-              <AnimatePresence initial={false}>
-                {visible.map((i, idx) => <QueueRow key={i.id} rank={idx + 1} inc={i} now={data.now} active={i.id === selected?.id} onClick={() => setSelectedId(i.id)} />)}
-              </AnimatePresence>
-            </motion.ol>
-          )}
-        </section>
-
-        <section className="lg:col-span-7">
-          {selected && data ? <Detail key={selected.id} inc={selected} data={data} viewAs={viewAs} actor={actor} reload={load} onSelect={setSelectedId} /> : <p className="text-stone-500">Select a case.</p>}
-        </section>
-      </main>
+        )}
+      </div>
 
       <Command.Dialog open={palette} onOpenChange={setPalette} label="Search cases and commands"
-        overlayClassName="fixed inset-0 z-[2000] bg-black/40 backdrop-blur-sm"
-        contentClassName={`fixed left-1/2 top-[15vh] z-[2001] w-[min(640px,92vw)] -translate-x-1/2 overflow-hidden rounded-2xl border shadow-2xl ${dark ? "border-white/10 bg-[#0c1a1d] text-stone-100" : "border-stone-200 bg-white"}`}>
-        <div className={`flex items-center gap-2 border-b px-4 ${dark ? "border-white/10" : "border-stone-200"}`}><Search className="h-4 w-4 text-stone-400" />
-          <Command.Input placeholder="Search by case code, place or words…" className="h-12 flex-1 bg-transparent outline-none" />
+        overlayClassName="fixed inset-0 z-[2000] bg-slate-900/40 backdrop-blur-sm"
+        contentClassName="fixed left-1/2 top-[15vh] z-[2001] w-[min(640px,92vw)] -translate-x-1/2 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex items-center gap-2 border-b border-slate-200 px-4"><Search className="h-4 w-4 text-slate-400" />
+          <Command.Input placeholder="Search by case code, place or words" className="h-12 flex-1 bg-transparent outline-none" />
         </div>
         <Command.List className="max-h-[50vh] overflow-y-auto p-2">
-          <Command.Empty className="p-4 text-sm text-stone-500">No match.</Command.Empty>
-          <Command.Group heading="Commands" className="text-xs text-stone-500 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1">
+          <Command.Empty className="p-4 text-sm text-slate-500">No match.</Command.Empty>
+          <Command.Group heading="Commands" className="text-xs text-slate-500 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1">
             {[
-              { label: "Simulate surge of 10 reports", icon: Zap, run: surge },
-              { label: dark ? "Switch to light theme" : "Switch to dark command centre", icon: dark ? Sun : Moon, run: () => setTheme(!dark) },
-              { label: "Show 3D map", icon: MapIcon, run: () => setTab("map") },
-              { label: "Accept the selected case", icon: Check, run: acceptSelected },
-              { label: "Keyboard shortcuts: J/K move, A accept, ⌘K search", icon: Keyboard, run: () => {} },
+              { label: "Simulate a surge of 10 reports", icon: Zap, run: surge },
+              { label: "Open the satellite map", icon: MapIcon, run: () => setView("map") },
+              { label: "Open the dispatch log", icon: Send, run: () => setView("dispatch") },
+              { label: "Simulate the partner accepting the selected case", icon: Check, run: acceptSelected },
+              { label: "Shortcuts: J and K move, A accepts, ⌘K searches", icon: Keyboard, run: () => {} },
             ].map((c) => (
-              <Command.Item key={c.label} onSelect={() => { setPalette(false); c.run(); }} className={`flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm ${dark ? "text-stone-100 data-[selected=true]:bg-white/10" : "text-stone-800 data-[selected=true]:bg-teal-50"}`}>
+              <Command.Item key={c.label} onSelect={() => { setPalette(false); c.run(); }} className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-800 data-[selected=true]:bg-slate-100">
                 <c.icon className="h-4 w-4" /> {c.label}
               </Command.Item>
             ))}
           </Command.Group>
-          <Command.Group heading="Cases" className="mt-1 text-xs text-stone-500 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1">
+          <Command.Group heading="Cases" className="mt-1 text-xs text-slate-500 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1">
             {data?.incidents.map((i) => (
-              <Command.Item key={i.id} value={`${i.code} ${i.report.locationText} ${i.report.description}`} onSelect={() => { setPalette(false); setTab("queue"); setStatusFilter("all"); setSelectedId(i.id); }}
-                className={`flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm ${dark ? "text-stone-100 data-[selected=true]:bg-white/10" : "text-stone-800 data-[selected=true]:bg-teal-50"}`}>
-                <LevelBadge level={i.triage.level} /> <b className="whitespace-nowrap">{i.code}</b> <span className="truncate text-stone-500">{i.report.locationText} · {i.report.description}</span>
+              <Command.Item key={i.id} value={`${i.code} ${i.report.locationText} ${i.report.description}`} onSelect={() => { setPalette(false); open(i.id); }}
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-800 data-[selected=true]:bg-slate-100">
+                <LevelBadge level={i.triage.level} /> <b className="whitespace-nowrap">{i.code}</b> <span className="truncate text-slate-500">{i.report.locationText}: {i.report.description}</span>
               </Command.Item>
             ))}
           </Command.Group>
         </Command.List>
-        <p className={`flex items-center gap-1 border-t px-4 py-2 text-[11px] text-stone-500 ${dark ? "border-white/10" : "border-stone-200"}`}><CmdIcon className="h-3 w-3" />K to open · ↑↓ to move · Enter to choose · Esc to close</p>
+        <p className="flex items-center gap-1 border-t border-slate-200 px-4 py-2 text-[11px] text-slate-500"><CmdIcon className="h-3 w-3" />K opens search. Arrow keys move, Enter opens, Esc closes.</p>
       </Command.Dialog>
-    </div>
+    </AppShell>
   );
 }
 
 function QueueRow({ rank, inc, now, active, onClick }: { rank: number; inc: IncidentView; now: number; active: boolean; onClick: () => void }) {
   const a = inc.analysis?.status === "done" ? inc.analysis : null;
   const overdue = inc.requests.some((r) => r.overdue);
-  const fresh = now - Date.parse(inc.createdAt) < 30_000; // just arrived: glow briefly
+  const fresh = now - Date.parse(inc.createdAt) < 30_000;
+  const pending = inc.requests.find((r) => r.status === "sent");
   return (
-    <motion.li id={`row-${inc.id}`} layout initial={{ opacity: 0, x: -20, scale: 0.97 }} animate={{ opacity: 1, x: 0, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} transition={{ type: "spring", stiffness: 380, damping: 32 }}>
-      <button onClick={onClick} className={`flex w-full gap-3 rounded-2xl border bg-white p-3 text-left transition hover:border-stone-400 dark:bg-white/5 dark:hover:border-white/30 ${active ? "border-stone-900 ring-1 ring-stone-900 dark:border-teal-400 dark:ring-teal-400" : fresh ? "border-amber-400 shadow-[0_0_0_3px_rgba(251,191,36,0.35)]" : "border-stone-200 dark:border-white/10"}`}>
-        <span className="w-5 pt-0.5 text-right text-xs font-semibold text-stone-400">{rank}</span>
+    <motion.li id={`row-${inc.id}`} layout initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} transition={{ type: "spring", stiffness: 380, damping: 32 }}>
+      <button onClick={onClick} aria-current={active ? "true" : undefined}
+        className={`flex w-full gap-3 px-3 py-3 text-left transition ${active ? "bg-slate-50 shadow-[inset_3px_0_0_#0f172a]" : fresh ? "bg-amber-50" : "hover:bg-slate-50"}`}>
+        <span className="tabular w-5 pt-1 text-right text-xs text-slate-400">{rank}</span>
         {inc.report.photo ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={inc.report.photo} alt="" className="h-12 w-12 shrink-0 rounded-xl object-cover" />
+          <img src={inc.report.photo} alt="" className="h-11 w-11 shrink-0 rounded-lg object-cover" />
         ) : (
-          <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-stone-100 text-2xl dark:bg-white/10" aria-hidden>{a ? SPECIES_ICON[a.species] : "❔"}</span>
+          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-slate-100 text-xl" aria-hidden>{a ? SPECIES_ICON[a.species] : "❔"}</span>
         )}
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-1.5">
             <LevelBadge level={inc.triage.level} />
             <StatusBadge status={inc.status} />
-            {fresh && <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[11px] font-semibold text-amber-950">NEW</span>}
-            {inc.linkedReports.length > 0 && <span className="rounded-full bg-stone-900 px-2 py-0.5 text-[11px] text-white dark:bg-white dark:text-stone-900">{inc.linkedReports.length + 1} reports</span>}
-            {inc.duplicates.length > 0 && <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[11px] text-violet-900">possible duplicate</span>}
-            {overdue && <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-medium text-orange-800">no reply</span>}
-            {inc.triage.overridden && <span className="text-[11px] text-stone-500">✎ set by a person</span>}
+            {fresh && <span className="rounded bg-amber-400 px-1.5 text-[10px] font-semibold text-amber-950">New</span>}
+            {inc.linkedReports.length > 0 && <span className="rounded bg-slate-900 px-1.5 text-[10px] text-white">{inc.linkedReports.length + 1} reports</span>}
+            {inc.duplicates.length > 0 && <span className="rounded bg-violet-100 px-1.5 text-[10px] text-violet-900">Possible duplicate</span>}
+            {overdue && <span className="rounded bg-orange-100 px-1.5 text-[10px] font-medium text-orange-800">No reply</span>}
           </span>
-          <span className="mt-1 block truncate text-sm font-medium">{inc.report.description || a?.summary || "Photo only"}</span>
-          <span className="block truncate text-xs text-stone-500">{inc.code} · {inc.report.locationText || "GPS only"} · {timeAgo(inc.createdAt, now)}</span>
+          <span className="mt-1 block truncate text-sm font-medium text-slate-900">{inc.report.description || a?.summary || "Photo only"}</span>
+          <span className="mt-0.5 flex gap-3 truncate text-xs text-slate-500">
+            <span className="font-medium text-slate-700">{inc.code}</span>
+            <span className="truncate">{inc.report.locationText || "GPS only"}</span>
+            <span className="ml-auto shrink-0 tabular">{timeAgo(inc.createdAt, now)}</span>
+          </span>
+          {(inc.assignedOrg || pending) && <span className="mt-0.5 block truncate text-xs text-slate-500">{inc.assignedOrg ? `With ${inc.assignedOrg.name}` : `Waiting on ${pending!.orgName}`}</span>}
         </span>
       </button>
     </motion.li>
   );
 }
 
-type DetailTab = "overview" | "requests" | "same" | "history";
+const SENT_BY_STYLE: Record<string, string> = { "Auto-dispatch": "bg-teal-50 text-teal-800", Coordinator: "bg-slate-100 text-slate-700", Reporter: "bg-sky-50 text-sky-800" };
 
-function Detail({ inc, data, viewAs, actor, reload, onSelect }: { inc: IncidentView; data: Data; viewAs: string; actor: string; reload: () => Promise<unknown>; onSelect: (id: string) => void }) {
+function ResponseCell({ r, waitedMs }: { r: IncidentView["requests"][number]; waitedMs: number }) {
+  if (r.status === "accepted") return <span className="text-teal-700"><Check className="mr-1 inline h-3.5 w-3.5" />Accepted in {fmtDuration(waitedMs)}</span>;
+  if (r.status === "declined") return <span className="text-slate-700"><X className="mr-1 inline h-3.5 w-3.5" />Declined after {fmtDuration(waitedMs)}</span>;
+  return <span className={r.overdue ? "font-medium text-orange-700" : "text-sky-700"}>Waiting {fmtDuration(waitedMs)}{r.overdue ? ", overdue" : ""}</span>;
+}
+
+function DispatchLog({ rows, now, onOpen }: { rows: ReturnType<typeof dispatchRows>; now: number; onOpen: (id: string) => void }) {
+  const [f, setF] = useState<"all" | "waiting" | "overdue" | "declined" | "accepted">("all");
+  const shown = rows.filter(({ r }) => f === "all" || (f === "waiting" ? r.status === "sent" : f === "overdue" ? r.overdue : r.status === f));
+  return (
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-4 py-3">
+        <p className="text-sm font-semibold">Every rescue request, newest first</p>
+        <div className="ml-auto flex gap-1 text-xs" role="group" aria-label="Filter requests">
+          {(["all", "waiting", "overdue", "declined", "accepted"] as const).map((x) => (
+            <button key={x} aria-pressed={f === x} onClick={() => setF(x)} className={`rounded-md px-2 py-1 capitalize ${f === x ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600"}`}>{x}</button>
+          ))}
+        </div>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[860px] text-left text-sm">
+          <thead className="bg-slate-50 text-xs text-slate-500">
+            <tr>{["Sent", "Case", "Partner", "Sent by", "Response", "Reason or note", "Case now"].map((h) => <th key={h} scope="col" className="px-4 py-2 font-medium">{h}</th>)}</tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {shown.map(({ inc, r, waitedMs }) => (
+              <tr key={inc.id + r.orgId + r.sentAt} className="hover:bg-slate-50">
+                <td className="tabular whitespace-nowrap px-4 py-2.5 text-slate-600">{new Date(r.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}<span className="block text-[11px] text-slate-400">{timeAgo(r.sentAt, now)}</span></td>
+                <td className="px-4 py-2.5"><button onClick={() => onOpen(inc.id)} className="flex items-center gap-2 whitespace-nowrap hover:underline" aria-label={`Open case ${inc.code}`}><b>{inc.code}</b><LevelBadge level={inc.triage.level} /></button></td>
+                <td className="px-4 py-2.5"><Link href={`/partners/${r.orgId}`} className="hover:underline">{r.orgName}</Link></td>
+                <td className="px-4 py-2.5"><span className={`rounded px-1.5 py-0.5 text-xs ${SENT_BY_STYLE[r.sentBy] ?? "bg-slate-100 text-slate-700"}`}>{r.sentBy}</span></td>
+                <td className="whitespace-nowrap px-4 py-2.5"><ResponseCell r={r} waitedMs={waitedMs} /></td>
+                <td className="px-4 py-2.5 text-slate-600">{r.declineReason ?? "–"}</td>
+                <td className="px-4 py-2.5"><StatusBadge status={inc.status} /></td>
+              </tr>
+            ))}
+            {shown.length === 0 && <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-500">No requests in this view.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function PartnerPerformance({ orgs, incidents, rows }: { orgs: Org[]; incidents: IncidentView[]; rows: ReturnType<typeof dispatchRows> }) {
+  const stats = orgs.map((o) => {
+    const mine = rows.filter((x) => x.r.orgId === o.id);
+    const answered = mine.filter((x) => x.r.status !== "sent");
+    const accepted = mine.filter((x) => x.r.status === "accepted");
+    const active = incidents.filter((i) => i.assignedOrgId === o.id && ["accepted", "en_route", "on_site", "in_treatment"].includes(i.status));
+    return {
+      o, received: mine.length, accepted: accepted.length, declined: mine.filter((x) => x.r.status === "declined").length,
+      waiting: mine.filter((x) => x.r.status === "sent").length,
+      rate: answered.length ? Math.round((accepted.length / answered.length) * 100) : undefined,
+      median: median(accepted.map((x) => x.waitedMs)),
+      active: active.length, treating: active.filter((i) => i.status === "in_treatment").length,
+    };
+  }).sort((a, b) => b.received - a.received);
+  return (
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <p className="border-b border-slate-100 px-4 py-3 text-sm font-semibold">How each partner is responding</p>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[900px] text-left text-sm">
+          <thead className="bg-slate-50 text-xs text-slate-500">
+            <tr>{["Partner", "Requests", "Accepted", "Declined", "Waiting", "Acceptance", "Median response", "Active load", "In treatment", ""].map((h) => <th key={h} scope="col" className="px-4 py-2 font-medium">{h}</th>)}</tr>
+          </thead>
+          <tbody className="tabular divide-y divide-slate-100">
+            {stats.map((s) => (
+              <tr key={s.o.id}>
+                <td className="px-4 py-2.5"><p className="font-medium">{s.o.name}</p><p className="text-xs capitalize text-slate-500">{s.o.type}, {s.o.area}, {s.o.hours}</p></td>
+                <td className="px-4 py-2.5">{s.received}</td>
+                <td className="px-4 py-2.5 text-teal-700">{s.accepted}</td>
+                <td className="px-4 py-2.5">{s.declined}</td>
+                <td className={`px-4 py-2.5 ${s.waiting ? "font-medium text-orange-700" : ""}`}>{s.waiting}</td>
+                <td className="px-4 py-2.5">{s.rate === undefined ? "–" : `${s.rate}%`}</td>
+                <td className="px-4 py-2.5">{s.median === undefined ? "–" : fmtDuration(s.median)}</td>
+                <td className="px-4 py-2.5">
+                  <span className={s.active >= s.o.capacity ? "font-medium text-red-600" : ""}>{s.active} of {s.o.capacity}</span>
+                  <span className="mt-1 block h-1 w-20 overflow-hidden rounded bg-slate-100"><span className="block h-full bg-slate-700" style={{ width: `${Math.min(100, (s.active / s.o.capacity) * 100)}%` }} /></span>
+                </td>
+                <td className="px-4 py-2.5 text-indigo-700">{s.treating}</td>
+                <td className="whitespace-nowrap px-4 py-2.5 text-xs">
+                  <Link href={`/partners/${s.o.id}`} className="text-slate-600 hover:underline">Profile</Link>
+                  <Link href={`/portal/${s.o.id}`} className="ml-3 text-slate-600 hover:underline">Portal</Link>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+type DetailTab = "overview" | "history" | "same" | "notes";
+
+function Detail({ inc, data, reload, onSelect }: { inc: IncidentView; data: Data; reload: () => Promise<unknown>; onSelect: (id: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<DetailTab>("overview");
   const [overrideLevel, setOverrideLevel] = useState<Level>(inc.triage.level);
@@ -307,194 +444,224 @@ function Detail({ inc, data, viewAs, actor, reload, onSelect }: { inc: IncidentV
   };
 
   const r = inc.report;
-  const open = OPEN.includes(inc.status);
-  const canUpdate = !!inc.assignedOrgId && (!viewAs || viewAs === inc.assignedOrgId);
-  const nextStatuses = (NEXT[inc.status] ?? []) as ("en_route" | "on_site" | "resolved" | "cannot_locate")[];
-  const pendingForMe = inc.requests.find((q) => q.status === "sent" && (!viewAs || q.orgId === viewAs));
-  const top = inc.recommendations.find((rec) => !inc.requests.some((q) => q.orgId === rec.org.id && q.status !== "declined"));
+  const isOpen = OPEN.includes(inc.status);
+  const pending = inc.requests.find((q) => q.status === "sent");
+  const top = inc.recommendations.find((rec) => !inc.requests.some((q) => q.orgId === rec.org.id));
   const sameCount = inc.duplicates.length + inc.linkedReports.length + (inc.duplicateOfCode ? 1 : 0);
-  const tabs: [DetailTab, string, number?][] = [["overview", "Overview"], ["requests", "Rescue", inc.requests.length], ["same", "Same animal?", sameCount], ["history", "History", inc.events.length]];
+  const tabs: [DetailTab, string, number?][] = [["overview", "Overview"], ["history", "Case history", inc.events.length], ["same", "Same animal?", sameCount], ["notes", "Notes and closing"]];
+  const lc = inc.locationCheck;
 
   return (
-    <div className="space-y-4">
-      {/* Sticky action bar: the next sensible action is always one click away. */}
-      <div className="sticky top-[78px] z-20 rounded-2xl border border-stone-200 bg-white/95 p-3 shadow-sm backdrop-blur dark:border-white/10 dark:bg-[#0c1a1d]/95">
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      {/* Header + the next sensible coordinator action */}
+      <div className="border-b border-slate-100 p-4">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="font-display text-xl font-bold">{inc.code}</h2>
+          <h2 className="text-lg font-semibold">{inc.code}</h2>
           <LevelBadge level={inc.triage.level} big />
           <StatusBadge status={inc.status} />
-          {inc.isDemo && <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-500 dark:bg-white/10">DEMO DATA</span>}
-          <span className="ml-auto text-xs text-stone-500">Reported {timeAgo(inc.createdAt, data.now)}</span>
+          {inc.isDemo && <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">Demo data</span>}
+          <span className="tabular ml-auto text-xs text-slate-500">Reported {timeAgo(inc.createdAt, data.now)}</span>
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          {pendingForMe ? (
+        <p className="mt-1 text-sm text-slate-600">{STATUS_TEXT[inc.status].long}{inc.assignedOrg && <> Handled by <Link className="font-medium text-slate-900 hover:underline" href={`/partners/${inc.assignedOrg.id}`}>{inc.assignedOrg.name}</Link>.</>}</p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {pending ? (
             <>
-              <span className="text-xs text-stone-500">{viewAs ? "Request to you:" : `Simulate reply from ${pendingForMe.orgName}:`}</span>
-              <button className={`${btn.primary} !py-1.5 text-sm`} disabled={busy} onClick={() => act(inc.id, { type: "respond_request", orgId: pendingForMe.orgId, accept: true }, `${pendingForMe.orgName} accepted ${inc.code}`)}><Check className="h-4 w-4" /> Accept case <kbd className="rounded bg-white/20 px-1 text-[10px]">A</kbd></button>
-              <button className={btn.secondary} disabled={busy} onClick={() => act(inc.id, { type: "respond_request", orgId: pendingForMe.orgId, accept: false })}><X className="h-4 w-4" /> Can&apos;t take it</button>
+              <span className="text-xs text-slate-500">Waiting on {pending.orgName} for {fmtDuration(data.now - Date.parse(pending.sentAt))}.</span>
+              {top && <button className={`${btn.primary} !py-1.5 text-sm`} disabled={busy} onClick={() => act(inc.id, { type: "send_request", orgId: top.org.id, actor: COORDINATOR }, `Also sent to ${top.org.name}`)}><Send className="h-4 w-4" /> Also send to {top.org.name}</button>}
+              <button className={btn.secondary} disabled={busy} onClick={() => act(inc.id, { type: "respond_request", orgId: pending.orgId, accept: true }, `${pending.orgName} accepted (simulated)`)}>Simulate accept</button>
             </>
-          ) : canUpdate && nextStatuses.length > 0 ? (
-            <>
-              <span className="text-xs text-stone-500">Update as {inc.assignedOrg?.name}:</span>
-              {nextStatuses.map((s, n) => (
-                <button key={s} className={s === "cannot_locate" ? btn.danger : n === 0 ? `${btn.primary} !py-1.5 text-sm` : btn.secondary} disabled={busy} onClick={() => act(inc.id, { type: "set_status", orgId: inc.assignedOrgId, status: s }, STATUS_TEXT[s].long)}>→ {STATUS_TEXT[s].short}</button>
-              ))}
-            </>
-          ) : open && !inc.assignedOrgId && top ? (
-            <button className={`${btn.primary} !py-1.5 text-sm`} disabled={busy} onClick={() => act(inc.id, { type: "send_request", orgId: top.org.id, actor }, `Request sent to ${top.org.name}`)}><Send className="h-4 w-4" /> Send to best match: {top.org.name}</button>
-          ) : (
-            <span className="text-xs text-stone-500">{STATUS_TEXT[inc.status].long}{inc.assignedOrg && ` Responding: ${inc.assignedOrg.name}.`}</span>
-          )}
-        </div>
-        <div className="mt-3 flex gap-1 border-t border-stone-100 pt-2 dark:border-white/10" role="tablist">
-          {tabs.map(([id, label, count]) => (
-            <button key={id} role="tab" aria-selected={tab === id} aria-label={count ? `${label} (${count})` : label} onClick={() => setTab(id)} className={`relative rounded-lg px-3 py-1.5 text-sm ${tab === id ? "font-semibold" : "text-stone-500"}`}>
-              {tab === id && <motion.span layoutId="detail-tab" className="absolute inset-0 rounded-lg bg-stone-100 dark:bg-white/10" transition={{ type: "spring", stiffness: 500, damping: 35 }} />}
-              <span className="relative">{label}{count ? <span className="ml-1 rounded-full bg-stone-200 px-1.5 text-[10px] dark:bg-white/15">{count}</span> : null}</span>
-            </button>
-          ))}
+          ) : isOpen && !inc.assignedOrgId && top ? (
+            <button className={`${btn.primary} !py-1.5 text-sm`} disabled={busy} onClick={() => act(inc.id, { type: "send_request", orgId: top.org.id, actor: COORDINATOR }, `Request sent to ${top.org.name}`)}><Send className="h-4 w-4" /> Send to best match, {top.org.name}</button>
+          ) : inc.assignedOrgId ? (
+            <Link href={`/portal/${inc.assignedOrgId}`} className={btn.secondary}><ExternalLink className="h-4 w-4" /> Open in {inc.assignedOrg?.name}&apos;s portal</Link>
+          ) : null}
         </div>
       </div>
 
-      <AnimatePresence mode="wait">
-        <motion.div key={tab} className="space-y-4" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.15 }}>
-          {tab === "overview" && (
-            <>
-              <div className="grid gap-4 md:grid-cols-2">
-                <Card title="Original report" aside={<span className="text-[10px] text-stone-500">unedited</span>}>
-                  {r.photo && (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={r.photo} alt="Reporter's photo" className="mb-3 max-h-64 w-full rounded-xl object-cover" />
-                  )}
-                  <blockquote className="border-l-4 border-stone-300 pl-3 text-sm italic dark:border-white/20">“{r.description || "(no description)"}”</blockquote>
-                  <dl className="mt-3 space-y-1 text-sm">
-                    <div><dt className="inline text-stone-500">Location: </dt><dd className="inline">{r.locationText || "—"}{r.lat !== undefined && <> · <a className="text-teal-700 underline dark:text-teal-300" href={`https://maps.google.com/?q=${r.lat},${r.lng}`} target="_blank" rel="noreferrer">open in Maps</a> <span className="text-stone-400">({r.locationSource})</span></>}</dd></div>
-                    <div><dt className="inline text-stone-500">Reporter: </dt><dd className="inline">{r.reporterName || r.reporterPhone ? `${r.reporterName ?? ""} ${r.reporterPhone ?? ""}` : "contact not shared"}</dd></div>
-                    <div><dt className="inline text-stone-500">Can stay nearby: </dt><dd className="inline">{inc.canStay ?? "not answered"}</dd></div>
-                  </dl>
-                </Card>
+      <div className="flex gap-1 border-b border-slate-100 px-3 pt-2" role="group" aria-label="Case sections">
+        {tabs.map(([id, label, count]) => (
+          <button key={id} aria-pressed={tab === id} onClick={() => setTab(id)} className={`relative px-3 pb-2 pt-1 text-sm ${tab === id ? "font-semibold text-slate-900" : "text-slate-500"}`}>
+            {label}{count ? <span className="tabular ml-1 rounded bg-slate-100 px-1 text-[10px]">{count}</span> : null}
+            {tab === id && <motion.span layoutId="case-tab" className="absolute inset-x-2 -bottom-px h-0.5 bg-slate-900" />}
+          </button>
+        ))}
+      </div>
 
-                <Card title="Why this priority">
-                  <ul className="list-disc space-y-1 pl-5 text-sm">{inc.triage.reasons.map((x) => <li key={x}>{x}</li>)}</ul>
-                  <p className="mt-2 text-xs text-stone-500">Score {inc.triage.score} = level + waiting time{inc.linkedReports.length > 0 && " + linked reports"}.{inc.triage.overridden && ` Rules alone said: ${LEVEL_LABEL[inc.triage.aiLevel]}.`}</p>
-                  <form className="mt-3 flex flex-wrap gap-2 border-t border-stone-100 pt-3 dark:border-white/10" onSubmit={async (e) => { e.preventDefault(); if (await act(inc.id, { type: "override_priority", actor, level: overrideLevel, reason: overrideReason }, "Priority changed")) setOverrideReason(""); }}>
-                    <select value={overrideLevel} onChange={(e) => setOverrideLevel(e.target.value as Level)} className="rounded-lg border border-stone-300 px-2 py-1.5 text-sm dark:border-white/15 dark:bg-[#0c1a1d]" aria-label="New priority">
-                      {LEVELS.map((l) => <option key={l} value={l}>{LEVEL_LABEL[l]}</option>)}
-                    </select>
-                    <input value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} placeholder="Reason (required)" className="min-w-0 flex-1 rounded-lg border border-stone-300 px-2 py-1.5 text-sm dark:border-white/15 dark:bg-transparent" />
-                    <button className={btn.secondary} disabled={busy || overrideReason.trim().length < 3}>Change priority</button>
-                  </form>
-                </Card>
+      <div className="p-4">
+        {tab === "overview" && (
+          <div className="space-y-4">
+            <div className="grid gap-4 md:grid-cols-2">
+              <div>
+                {r.photo && <PhotoEvidence photo={r.photo} analysis={inc.analysis} className="mb-3 aspect-[4/3] w-full" />}
+                <p className="text-xs text-slate-500">Reporter&apos;s words, unedited</p>
+                <div className="mt-1"><OriginalAndTranslation text={r.description} analysis={inc.analysis} /></div>
+                <div className="mt-2"><FindingList analysis={inc.analysis} /></div>
+                {inc.eta && <p className="tabular mt-2 text-sm font-medium text-sky-800">{inc.eta.arrived ? "Team on site" : `ETA about ${inc.eta.minutes} min`}, {inc.eta.distanceKm.toFixed(1)} km by road <span className="font-normal text-slate-500">(estimate)</span></p>}
+                <dl className="mt-3 grid grid-cols-[6.5rem_1fr] gap-y-1 text-sm">
+                  <dt className="text-slate-500">Address</dt><dd>{r.locationText || "–"}</dd>
+                  <dt className="text-slate-500">PIN code</dt><dd>{r.pincode ?? "–"}</dd>
+                  <dt className="text-slate-500">Location</dt>
+                  <dd>{lc ? <span className={lc.status === "match" ? "text-teal-700" : lc.status === "near" ? "text-amber-700" : lc.status === "mismatch" ? "text-red-700" : "text-slate-600"}>{lc.detail}</span> : "Not checked"}
+                    {r.lat !== undefined && <a className="ml-1 text-slate-500 underline" href={`https://maps.google.com/?q=${r.lat},${r.lng}`} target="_blank" rel="noreferrer">Maps</a>}</dd>
+                  <dt className="text-slate-500">Reporter</dt><dd>{r.reporterName || r.reporterPhone ? `${r.reporterName ?? ""} ${r.reporterPhone ?? ""}` : "Contact not shared"}</dd>
+                  <dt className="text-slate-500">Can stay</dt><dd>{inc.canStay ?? "Not answered"}</dd>
+                </dl>
               </div>
-
-              <AiCard analysis={inc.analysis}>
-                <ul className="mt-3 grid gap-1 text-sm sm:grid-cols-2">
-                  {QUESTIONS.map((q) => {
-                    const s = inc.signals[q.key];
-                    return (
-                      <li key={q.key} className="flex flex-wrap items-center gap-1.5">
-                        <span className={s.value === "yes" ? "font-semibold text-red-600 dark:text-red-400" : s.value === "no" ? "text-stone-500" : "text-stone-400"}>{s.value === "yes" ? "●" : s.value === "no" ? "○" : "?"} {q.label}</span>
-                        {s.source && <SourceTag source={s.source} />}
-                      </li>
-                    );
-                  })}
-                </ul>
-                {inc.analysis?.status === "failed" && <button className={`${btn.secondary} mt-3`} disabled={busy} onClick={() => act(inc.id, { type: "retry_analysis" }, "Analysis re-run")}>Retry AI analysis</button>}
-              </AiCard>
-            </>
-          )}
-
-          {tab === "requests" && (
-            <Card title="Rescue requests">
-              {inc.requests.length === 0 ? <p className="text-sm text-stone-500">No request sent yet.</p> : (
-                <ul className="space-y-2">
-                  {inc.requests.map((q) => (
-                    <li key={q.orgId + q.sentAt} className={`rounded-xl border p-3 text-sm ${q.overdue ? "border-orange-300 bg-orange-50 dark:border-orange-500/40 dark:bg-orange-500/10" : "border-stone-200 dark:border-white/10"}`}>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <b>{q.orgName}</b>
-                        <span className="text-stone-500">sent {timeAgo(q.sentAt, data.now)}</span>
-                        <span className={`ml-auto rounded-full px-2 py-0.5 text-[11px] font-medium ${q.status === "accepted" ? "bg-teal-100 text-teal-900" : q.status === "declined" ? "bg-stone-100 text-stone-600" : "bg-sky-100 text-sky-900"}`}>
-                          {q.status === "sent" ? (q.overdue ? "No reply: escalate" : "Awaiting reply") : q.status === "accepted" ? "Confirmed" : "Declined"}
-                        </span>
-                      </div>
+              <div>
+                <p className="text-sm font-semibold">Why this priority</p>
+                <ul className="mt-1 list-disc space-y-1 pl-5 text-sm">{inc.triage.reasons.map((x) => <li key={x}>{x}</li>)}</ul>
+                <p className="tabular mt-2 text-xs text-slate-500">Score {inc.triage.score}: level, plus waiting time{inc.linkedReports.length > 0 && ", plus linked reports"}.{inc.triage.overridden && ` Rules alone said ${LEVEL_LABEL[inc.triage.aiLevel]}.`}</p>
+                <form className="mt-3 flex flex-wrap gap-2 border-t border-slate-100 pt-3" onSubmit={async (e) => { e.preventDefault(); if (await act(inc.id, { type: "override_priority", actor: COORDINATOR, level: overrideLevel, reason: overrideReason }, "Priority changed")) setOverrideReason(""); }}>
+                  <select value={overrideLevel} onChange={(e) => setOverrideLevel(e.target.value as Level)} className="rounded-lg border border-slate-200 px-2 py-1.5 text-sm" aria-label="New priority">
+                    {LEVELS.map((l) => <option key={l} value={l}>{LEVEL_LABEL[l]}</option>)}
+                  </select>
+                  <input value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} placeholder="Reason (required)" aria-label="Reason for changing priority" className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-sm" />
+                  <button className={btn.secondary} disabled={busy || overrideReason.trim().length < 3}>Change priority</button>
+                </form>
+              </div>
+            </div>
+            <AiCard analysis={inc.analysis}>
+              <ul className="mt-3 grid gap-1 text-sm sm:grid-cols-2">
+                {QUESTIONS.map((q) => {
+                  const s = inc.signals[q.key];
+                  return (
+                    <li key={q.key} className="flex flex-wrap items-center gap-1.5">
+                      <span className={s.value === "yes" ? "font-semibold text-red-600" : s.value === "no" ? "text-slate-500" : "text-slate-400"}>{s.value === "yes" ? "Yes" : s.value === "no" ? "No" : "Unknown"}: {q.label}</span>
+                      {s.source && <SourceTag source={s.source} />}
                     </li>
-                  ))}
-                </ul>
-              )}
-              {inc.recommendations.length > 0 && (
-                <div className="mt-3 border-t border-stone-100 pt-3 dark:border-white/10">
-                  <p className="mb-2 text-xs font-medium text-stone-600 dark:text-stone-400">Recommended orgs (not contacted unless sent):</p>
-                  <ul className="space-y-2">
-                    {inc.recommendations.map((rec) => {
-                      const pending = inc.requests.some((q) => q.orgId === rec.org.id && q.status === "sent");
-                      return (
-                        <li key={rec.org.id} className="flex flex-wrap items-center gap-2 text-sm">
-                          <span className="font-medium">{rec.org.name}</span>
-                          <span className="text-xs text-stone-500">{rec.reasons.join(" · ")}</span>
-                          {!pending && <button className={`${btn.secondary} ml-auto !py-1`} disabled={busy} onClick={() => act(inc.id, { type: "send_request", orgId: rec.org.id, actor }, `Request sent to ${rec.org.name}`)}><Send className="h-3.5 w-3.5" /> Send request</button>}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              )}
-            </Card>
-          )}
+                  );
+                })}
+              </ul>
+              {inc.analysis?.status === "failed" && <button className={`${btn.secondary} mt-3`} disabled={busy} onClick={() => act(inc.id, { type: "retry_analysis" }, "Analysis re-run")}>Retry AI analysis</button>}
+            </AiCard>
+            <ResponderBrief analysis={inc.analysis} />
+          </div>
+        )}
 
-          {tab === "same" && (
-            <Card title="Same animal?">
-              {sameCount === 0 && <p className="text-sm text-stone-500">No nearby reports of a similar animal.</p>}
-              {inc.duplicateOfCode && (
-                <p className="text-sm">Linked as another report of <button className="font-semibold underline" onClick={() => onSelect(inc.duplicateOf!)}>{inc.duplicateOfCode}</button>.{" "}
-                  <button className={btn.secondary} disabled={busy} onClick={() => act(inc.id, { type: "unlink_duplicate", actor }, "Unlinked")}>Unlink</button></p>
-              )}
-              {inc.linkedReports.length > 0 && (
-                <ul className="space-y-2 text-sm">
-                  {inc.linkedReports.map((l) => (
-                    <li key={l.id} className="rounded-xl bg-stone-50 p-2 dark:bg-white/5"><b>{l.code}</b> · {timeAgo(l.createdAt, data.now)}: “{l.description}”{" "}
-                      <button className="text-xs underline" disabled={busy} onClick={() => act(l.id, { type: "unlink_duplicate", actor }, "Unlinked")}>unlink</button></li>
-                  ))}
-                </ul>
-              )}
-              {inc.duplicates.map((d) => {
-                const other = data.incidents.find((i) => i.id === d.id);
-                // The older report becomes the main case; the newer one is linked to it.
-                const [child, parent] = other && Date.parse(other.createdAt) > Date.parse(inc.createdAt) ? [d.id, inc.id] : [inc.id, d.id];
-                return (
-                  <div key={d.id} className="mt-2 rounded-xl border border-violet-200 bg-violet-50 p-3 text-sm dark:border-violet-500/30 dark:bg-violet-500/10">
-                    <p>Possible duplicate: <button className="font-semibold underline" onClick={() => onSelect(d.id)}>{d.code}</button>. {other?.report.description && <span className="italic">“{other.report.description}”</span>}</p>
-                    <p className="mt-1 text-xs text-violet-900 dark:text-violet-200">{d.reasons.join(" · ")}</p>
-                    <button className={`${btn.secondary} mt-2`} disabled={busy} onClick={() => act(child, { type: "link_duplicate", actor, canonicalId: parent }, "Reports linked as the same animal")}>Yes, same animal: link reports</button>
+        {tab === "history" && <CaseHistory inc={inc} now={data.now} busy={busy} act={act} />}
+
+        {tab === "same" && (
+          <div className="space-y-2">
+            {sameCount === 0 && <p className="text-sm text-slate-500">No nearby reports of a similar animal.</p>}
+            {inc.duplicateOfCode && (
+              <p className="text-sm">Linked as another report of <button className="font-semibold underline" onClick={() => onSelect(inc.duplicateOf!)}>{inc.duplicateOfCode}</button>.{" "}
+                <button className={btn.secondary} disabled={busy} onClick={() => act(inc.id, { type: "unlink_duplicate", actor: COORDINATOR }, "Unlinked")}>Unlink</button></p>
+            )}
+            {inc.linkedReports.map((l) => (
+              <p key={l.id} className="rounded-lg bg-slate-50 p-2 text-sm"><b>{l.code}</b>, {timeAgo(l.createdAt, data.now)}: {l.description}{" "}
+                <button className="text-xs underline" disabled={busy} onClick={() => act(l.id, { type: "unlink_duplicate", actor: COORDINATOR }, "Unlinked")}>Unlink</button></p>
+            ))}
+            {inc.duplicates.map((d) => {
+              const other = data.incidents.find((i) => i.id === d.id);
+              const [child, parent] = other && Date.parse(other.createdAt) > Date.parse(inc.createdAt) ? [d.id, inc.id] : [inc.id, d.id];
+              return (
+                <div key={d.id} className="rounded-lg border border-violet-200 bg-violet-50 p-3 text-sm">
+                  <p>Possible duplicate: <button className="font-semibold underline" onClick={() => onSelect(d.id)}>{d.code}</button>. {other?.report.description}</p>
+                  <ul className="mt-1 flex flex-wrap gap-1.5">{d.reasons.map((x) => <li key={x} className="rounded bg-white px-1.5 text-xs text-violet-900">{x}</li>)}</ul>
+                  <button className={`${btn.secondary} mt-2`} disabled={busy} onClick={() => act(child, { type: "link_duplicate", actor: COORDINATOR, canonicalId: parent }, "Reports linked as the same animal")}>Yes, same animal: link the reports</button>
+                </div>
+              );
+            })}
+            <p className="text-[11px] text-slate-500">Suggested from distance, time and species. Nothing is linked unless a person confirms, and it can be undone.</p>
+          </div>
+        )}
+
+        {tab === "notes" && (
+          <div className="grid gap-4 md:grid-cols-2">
+            <form className="flex gap-2" onSubmit={async (e) => { e.preventDefault(); if (await act(inc.id, { type: "note", actor: COORDINATOR, text: note }, "Note added")) setNote(""); }}>
+              <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a note, e.g. called the reporter" aria-label="Note" className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-sm" />
+              <button className={btn.secondary} disabled={busy || !note.trim()}>Add note</button>
+            </form>
+            {isOpen && (
+              <form className="flex gap-2" onSubmit={async (e) => { e.preventDefault(); if (await act(inc.id, { type: "close", actor: COORDINATOR, reason: closeReason }, "Case closed")) setCloseReason(""); }}>
+                <input value={closeReason} onChange={(e) => setCloseReason(e.target.value)} placeholder="Reason, e.g. false report" aria-label="Reason for closing" className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-sm" />
+                <button className={btn.danger} disabled={busy || closeReason.trim().length < 3}>Close case</button>
+              </form>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Everything the coordinator needs to know about one case: who was asked, when, how they answered, and what happened after. */
+function CaseHistory({ inc, now, busy, act }: { inc: IncidentView; now: number; busy: boolean; act: (id: string, body: object, done?: string) => Promise<boolean> }) {
+  const fieldTypes = new Set(["accepted", "en_route", "on_site", "in_treatment", "resolved", "cannot_locate", "closed"]);
+  const field = inc.events.filter((e) => fieldTypes.has(e.type));
+  const firstResponse = inc.requests.find((r) => r.status === "accepted");
+  return (
+    <div className="space-y-5">
+      <dl className="tabular grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3 text-sm sm:grid-cols-4">
+        <div><dt className="text-xs text-slate-500">Reported</dt><dd>{new Date(inc.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</dd></div>
+        <div><dt className="text-xs text-slate-500">Partners asked</dt><dd>{inc.requests.length}</dd></div>
+        <div><dt className="text-xs text-slate-500">Report to confirmation</dt><dd>{firstResponse?.respondedAt ? fmtDuration(Date.parse(firstResponse.respondedAt) - Date.parse(inc.createdAt)) : "Not yet"}</dd></div>
+        <div><dt className="text-xs text-slate-500">Open for</dt><dd>{fmtDuration(now - Date.parse(inc.createdAt))}</dd></div>
+      </dl>
+
+      <section>
+        <h3 className="text-sm font-semibold">Dispatch attempts</h3>
+        {inc.requests.length === 0 ? <p className="mt-1 text-sm text-slate-500">No partner has been asked yet.</p> : (
+          <ol className="mt-2 space-y-2">
+            {inc.requests.map((q, i) => {
+              const waited = (q.respondedAt ? Date.parse(q.respondedAt) : now) - Date.parse(q.sentAt);
+              return (
+                <li key={q.orgId + q.sentAt} className={`rounded-lg border p-3 text-sm ${q.overdue ? "border-orange-300 bg-orange-50" : "border-slate-200"}`}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="tabular text-xs text-slate-400">#{i + 1}</span>
+                    <Link href={`/partners/${q.orgId}`} className="font-medium hover:underline">{q.orgName}</Link>
+                    <span className={`rounded px-1.5 py-0.5 text-[11px] ${SENT_BY_STYLE[q.sentBy] ?? "bg-slate-100"}`}>{q.sentBy}</span>
+                    <span className="tabular ml-auto text-xs text-slate-500">Sent {new Date(q.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
                   </div>
+                  <p className="mt-1"><ResponseCell r={q} waitedMs={waited} />{q.respondedAt && <span className="tabular text-xs text-slate-500"> at {new Date(q.respondedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>}</p>
+                  {q.declineReason && <p className="mt-0.5 text-slate-600">Reason given: {q.declineReason}</p>}
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        {OPEN.includes(inc.status) && !inc.assignedOrgId && inc.recommendations.length > 0 && (
+          <div className="mt-3">
+            <p className="text-xs text-slate-500">Recommended next (not contacted unless sent):</p>
+            <ul className="mt-1 divide-y divide-slate-100 rounded-lg border border-slate-200">
+              {inc.recommendations.map((rec) => {
+                const asked = inc.requests.some((q) => q.orgId === rec.org.id);
+                return (
+                  <li key={rec.org.id} className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
+                    <span className="font-medium">{rec.org.name}</span>
+                    <span className="text-xs text-slate-500">{rec.reasons.join(", ")}</span>
+                    {!asked && <button className={`${btn.secondary} ml-auto !py-1`} disabled={busy} onClick={() => act(inc.id, { type: "send_request", orgId: rec.org.id, actor: COORDINATOR }, `Request sent to ${rec.org.name}`)} aria-label={`Send request to ${rec.org.name}`}><Send className="h-3.5 w-3.5" /> Send</button>}
+                  </li>
                 );
               })}
-              <p className="mt-2 text-[11px] text-stone-500">Suggested from distance, time and species. Nothing is merged unless a person confirms, and it can be undone.</p>
-            </Card>
-          )}
+            </ul>
+          </div>
+        )}
+      </section>
 
-          {tab === "history" && (
-            <>
-              <div className="grid gap-4 md:grid-cols-2">
-                <Card title="Add a note">
-                  <form className="flex gap-2" onSubmit={async (e) => { e.preventDefault(); if (await act(inc.id, { type: "note", actor, text: note }, "Note added")) setNote(""); }}>
-                    <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Called reporter, animal moved to shade" className="min-w-0 flex-1 rounded-lg border border-stone-300 px-2 py-1.5 text-sm dark:border-white/15 dark:bg-transparent" />
-                    <button className={btn.secondary} disabled={busy || !note.trim()}>Add</button>
-                  </form>
-                </Card>
-                {open && (
-                  <Card title="Close case">
-                    <form className="flex gap-2" onSubmit={async (e) => { e.preventDefault(); if (await act(inc.id, { type: "close", actor, reason: closeReason }, "Case closed")) setCloseReason(""); }}>
-                      <input value={closeReason} onChange={(e) => setCloseReason(e.target.value)} placeholder="Reason, e.g. false report" className="min-w-0 flex-1 rounded-lg border border-stone-300 px-2 py-1.5 text-sm dark:border-white/15 dark:bg-transparent" />
-                      <button className={btn.danger} disabled={busy || closeReason.trim().length < 3}>Close</button>
-                    </form>
-                  </Card>
-                )}
-              </div>
-              <Card title="History"><Timeline events={inc.events} now={data.now} /></Card>
-            </>
-          )}
-        </motion.div>
-      </AnimatePresence>
+      <section>
+        <h3 className="text-sm font-semibold">Field updates</h3>
+        {field.length === 0 ? <p className="mt-1 text-sm text-slate-500">No updates from a partner yet.</p> : (
+          <ol className="mt-2 space-y-1 text-sm">
+            {field.map((e, i) => (
+              <li key={i} className="flex gap-3"><span className="tabular w-14 shrink-0 text-xs text-slate-500">{new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span><span><b>{e.actor}</b>: {e.note ?? STATUS_TEXT[e.type as keyof typeof STATUS_TEXT]?.short ?? e.type}</span></li>
+            ))}
+          </ol>
+        )}
+      </section>
+
+      {inc.treatment && inc.treatment.length > 0 && (
+        <section>
+          <h3 className="text-sm font-semibold">Treatment at {inc.assignedOrg?.name}</h3>
+          <div className="mt-2"><TreatmentTrack updates={inc.treatment} now={now} /></div>
+          <p className="mt-2 text-xs text-slate-500">Latest: {TREATMENT_LABEL[inc.treatment.at(-1)!.stage]}{inc.treatment.at(-1)!.note ? `, ${inc.treatment.at(-1)!.note}` : ""}</p>
+        </section>
+      )}
+
+      <section>
+        <h3 className="text-sm font-semibold">Full audit trail</h3>
+        <div className="mt-2"><Timeline events={inc.events} now={now} /></div>
+      </section>
     </div>
   );
 }

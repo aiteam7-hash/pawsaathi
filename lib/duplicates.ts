@@ -1,9 +1,10 @@
 import { distanceKm } from "./matching";
 import type { Incident } from "./schemas";
+import { OPEN } from "./workflow";
 
 export const DUP_RADIUS_M = 300;
 export const DUP_WINDOW_H = 12;
-const OPEN = new Set(["new", "request_sent", "accepted", "en_route", "on_site"]);
+const OPEN_SET = new Set<string>(OPEN);
 
 const words = (s: string) => new Set(s.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter((w) => w.length > 2));
 export function jaccard(a: string, b: string) {
@@ -23,7 +24,7 @@ export function duplicateCandidates(inc: Incident, all: Incident[]): DuplicateCa
   if (inc.report.lat === undefined || inc.report.lng === undefined || inc.duplicateOf) return [];
   const here = { lat: inc.report.lat, lng: inc.report.lng };
   return all
-    .filter((o) => o.id !== inc.id && !o.duplicateOf && OPEN.has(o.status) && o.report.lat !== undefined && o.report.lng !== undefined)
+    .filter((o) => o.id !== inc.id && !o.duplicateOf && OPEN_SET.has(o.status) && o.report.lat !== undefined && o.report.lng !== undefined)
     .flatMap((o) => {
       const m = distanceKm(here, { lat: o.report.lat!, lng: o.report.lng! }) * 1000;
       const hours = Math.abs(Date.parse(inc.createdAt) - Date.parse(o.createdAt)) / 3_600_000;

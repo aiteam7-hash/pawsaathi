@@ -21,6 +21,8 @@ PawSaathi is a hackathon prototype for AI-assisted animal rescue coordination. R
 
 ## Non-negotiables
 - The AI **suggests**; code and humans decide. The LLM never sets priority, sends requests, changes status or links duplicates.
+- The copilot (lib/copilot.ts) only ranks and explains rule-made candidate actions; ids it returns that aren't candidates are dropped, and a human clicks Apply for every action.
+- Exception by rule, not by AI: `autoDispatch` (lib/view.ts) sends the first request for critical/high cases to the top-ranked partner. The partner must still confirm, and every request records who sent it (`sentBy`).
 - The original report (text, photo, location) is saved before AI runs and never edited.
 - An AI failure must never lose or hide a report. It falls back to "needs info" / manual review.
 - Every AI output in the UI is labelled as a suggestion, not a veterinary diagnosis.

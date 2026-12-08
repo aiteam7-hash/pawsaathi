@@ -6,8 +6,25 @@ import { useEffect, useRef } from "react";
 // Turbopack can't bundle MapLibre's web worker, so it is served from /public (copied by predev/prebuild).
 maplibregl.setWorkerUrl("/maplibre-gl-worker.js");
 
-// Free vector tiles, no API key.
-export const MAP_STYLE = { light: "https://tiles.openfreemap.org/styles/positron", dark: "https://tiles.openfreemap.org/styles/dark" };
+// Satellite imagery with road and place-name overlays (Esri World Imagery; fine for a demo, check Esri's terms before production).
+const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services";
+const raster = (path: string, attribution?: string) => ({ type: "raster" as const, tiles: [`${ESRI}/${path}/MapServer/tile/{z}/{y}/{x}`], tileSize: 256, maxzoom: 19, attribution });
+export const SATELLITE: maplibregl.StyleSpecification = {
+  version: 8,
+  sources: {
+    imagery: raster("World_Imagery", "Imagery © Esri, Maxar, Earthstar Geographics"),
+    roads: raster("Reference/World_Transportation"),
+    places: raster("Reference/World_Boundaries_and_Places"),
+  },
+  layers: [
+    { id: "imagery", type: "raster", source: "imagery" },
+    { id: "roads", type: "raster", source: "roads", paint: { "raster-opacity": 0.7 } },
+    { id: "places", type: "raster", source: "places" },
+  ],
+};
+// Street styles: free vector tiles from OpenFreeMap, no API key.
+export const MAP_STYLE = { satellite: SATELLITE, light: "https://tiles.openfreemap.org/styles/positron", dark: "https://tiles.openfreemap.org/styles/dark" };
+export const MAP_CREDIT = "Imagery © Esri, Maxar, Earthstar Geographics · Map data © OpenStreetMap contributors";
 export const BENGALURU: [number, number] = [77.6, 12.97];
 
 function pinEl(color: string, label?: string) {
@@ -25,7 +42,7 @@ export default function PinPicker({ value, onChange }: { value?: { lat: number; 
   useEffect(() => { onChangeRef.current = onChange; });
 
   useEffect(() => {
-    const map = new maplibregl.Map({ container: box.current!, style: MAP_STYLE.light, center: value ? [value.lng, value.lat] : BENGALURU, zoom: value ? 15 : 11, attributionControl: false });
+    const map = new maplibregl.Map({ container: box.current!, style: MAP_STYLE.satellite, center: value ? [value.lng, value.lat] : BENGALURU, zoom: value ? 15 : 11, attributionControl: false });
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     const place = (lng: number, lat: number) => {
       if (!marker.current) {
@@ -41,25 +58,39 @@ export default function PinPicker({ value, onChange }: { value?: { lat: number; 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- create the map once; the pin then moves by itself
   }, []);
 
-  return <div><div ref={box} className="h-56 w-full overflow-hidden rounded-xl border border-stone-200" /><p className="mt-1 text-[10px] text-stone-400">Map © OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors</p></div>;
+  return <div><div ref={box} className="h-56 w-full overflow-hidden rounded-xl border border-stone-200" /><p className="mt-1 text-[10px] text-slate-400">{MAP_CREDIT}</p></div>;
 }
 
-/** Animal pin, rescuer base, and the line between them. */
-export function RouteMap({ animal, org, orgName }: { animal: { lat: number; lng: number }; org?: { lat: number; lng: number }; orgName?: string }) {
+/** Animal pin, rescuer base, the route between them, and (when `progress` is given) the van moving along it. */
+export function RouteMap({ animal, org, orgName, progress }: { animal: { lat: number; lng: number }; org?: { lat: number; lng: number }; orgName?: string; progress?: number }) {
+  const van = useRef<maplibregl.Marker | null>(null);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const map = new maplibregl.Map({ container: box.current!, style: MAP_STYLE.light, center: [animal.lng, animal.lat], zoom: 13, attributionControl: false, interactive: true });
+    const map = new maplibregl.Map({ container: box.current!, style: MAP_STYLE.satellite, center: [animal.lng, animal.lat], zoom: 13, attributionControl: false, interactive: true });
     new maplibregl.Marker({ element: pinEl("#dc2626", "Animal") }).setLngLat([animal.lng, animal.lat]).addTo(map);
     if (org) {
       new maplibregl.Marker({ element: pinEl("#0f766e", orgName) }).setLngLat([org.lng, org.lat]).addTo(map);
       map.fitBounds([[Math.min(animal.lng, org.lng), Math.min(animal.lat, org.lat)], [Math.max(animal.lng, org.lng), Math.max(animal.lat, org.lat)]], { padding: 50, duration: 0 });
       map.on("load", () => {
         map.addSource("route", { type: "geojson", data: { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: [[org.lng, org.lat], [animal.lng, animal.lat]] } } });
-        map.addLayer({ id: "route", type: "line", source: "route", paint: { "line-color": "#0f766e", "line-width": 4, "line-dasharray": [1.5, 1.5] } });
+        map.addLayer({ id: "route", type: "line", source: "route", paint: { "line-color": "#5eead4", "line-width": 4, "line-dasharray": [1.5, 1.5] } });
       });
+      const el = document.createElement("div");
+      el.textContent = "🚑";
+      el.setAttribute("aria-label", "Rescue vehicle, estimated position");
+      el.style.cssText = "font-size:22px;filter:drop-shadow(0 2px 4px rgba(0,0,0,.5));display:none";
+      van.current = new maplibregl.Marker({ element: el }).setLngLat([org.lng, org.lat]).addTo(map);
     }
-    return () => map.remove();
+    return () => { van.current = null; map.remove(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- rebuild only when coordinates change, not on every poll's new object
   }, [animal.lat, animal.lng, org?.lat, org?.lng, orgName]);
-  return <div><div ref={box} className="h-48 w-full overflow-hidden rounded-xl" /><p className="mt-1 text-[10px] text-stone-400">Map © OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors</p></div>;
+  // move the van along the straight route; the position is an estimate from the ETA model
+  useEffect(() => {
+    if (!van.current || !org) return;
+    const p = progress ?? 0;
+    van.current.getElement().style.display = progress === undefined ? "none" : "";
+    van.current.setLngLat([org.lng + (animal.lng - org.lng) * p, org.lat + (animal.lat - org.lat) * p]);
+  }, [progress, org, animal.lat, animal.lng]);
+
+  return <div><div ref={box} className="h-48 w-full overflow-hidden rounded-xl" /><p className="mt-1 text-[10px] text-slate-400">{MAP_CREDIT}</p></div>;
 }

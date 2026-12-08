@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import { AnalysisOutput, SIGNAL_KEYS, type Analysis, type Report, type SignalKey, type Species } from "./schemas";
+import { AnalysisOutput, EQUIPMENT, SIGNAL_KEYS, type Analysis, type Equipment, type Report, type SignalKey, type Species } from "./schemas";
 
 const MODEL = process.env.AI_MODEL || "claude-opus-5-5";
 
@@ -16,6 +16,13 @@ Return only the structured fields:
 - summary: 1-2 plain English sentences for a rescue team, hedged ("appears to", "reported as"). No diagnosis, no treatment advice.
 - missingInformation: what a rescuer would still need (e.g. exact landmark, whether the animal can move, size), short phrases.
 - confidence: how sure you are overall.
+- findings: up to 6 things you can point at in the photo: the animal itself (kind "animal"), visible wounds/blood/swelling/abnormal posture (kind "injury"), and dangers around it such as traffic, a drain, wire, kite string or a crowd (kind "hazard"). label is short and concrete ("Blood on the road", "Back leg held off the ground"). box is your best approximate bounding box as fractions of the image (x, y = top-left corner, w, h = size, all between 0 and 1). Use box null if there is no photo or you cannot place it. Never invent injuries you cannot see.
+- language: the reporter's language as an ISO 639-1 code ("en", "hi", "kn", ...) or "mixed".
+- translation: a faithful English translation of the description when it is not already English, otherwise null.
+- responderBrief: logistics for the rescue team, chosen from what is visible and stated:
+  equipment: the items to bring, only from the allowed list;
+  teamSize: 1 to 4 people;
+  approach: up to 3 short safety lines for the rescuers' approach (e.g. "Approach from the side away from traffic", "Keep the snake in sight from 2 metres"). Never medical or treatment advice.
 The description may be in English, Hindi, Kannada or a mix; always answer in English.`;
 
 let client: Anthropic | null = null;
@@ -59,10 +66,48 @@ export async function analyseReport(report: Report): Promise<Analysis> {
   }
 }
 
-/** One entry per signal key, in a fixed order, even if the model skipped some. */
-function normalise(out: AnalysisOutput): AnalysisOutput {
+const clamp01 = (v: number) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
+
+/** Tidies model output: one entry per signal key, boxes kept inside the image, sane limits, rule brief as backup. */
+export function normalise(out: AnalysisOutput): AnalysisOutput {
   const signals = SIGNAL_KEYS.map((key) => out.signals.find((s) => s.key === key) ?? { key, value: "unknown" as const, source: "text" as const, evidence: "" });
-  return { ...out, signals };
+  const findings = (out.findings ?? []).slice(0, 6).map((f) => {
+    if (!f.box) return { ...f, box: null };
+    const x = clamp01(f.box.x), y = clamp01(f.box.y);
+    const w = Math.min(clamp01(f.box.w), 1 - x), h = Math.min(clamp01(f.box.h), 1 - y);
+    return { ...f, box: w > 0.01 && h > 0.01 ? { x, y, w, h } : null };
+  });
+  const rules = ruleBrief(out.species, signals, out.incidentType);
+  const brief = out.responderBrief;
+  return {
+    ...out,
+    signals,
+    findings,
+    language: out.language || "en",
+    translation: out.translation && out.language !== "en" ? out.translation : null,
+    responderBrief: {
+      equipment: [...new Set(brief?.equipment?.length ? brief.equipment : rules.equipment)],
+      teamSize: Math.min(4, Math.max(1, Math.round(brief?.teamSize || rules.teamSize))),
+      approach: (brief?.approach?.length ? brief.approach : rules.approach).slice(0, 3),
+    },
+  };
+}
+
+/** Deterministic responder brief: used in demo mode and as a backup when the model leaves it empty. */
+export function ruleBrief(species: Species, signals: { key: SignalKey; value: string }[], incidentType: string): AnalysisOutput["responderBrief"] {
+  const yes = (k: SignalKey) => signals.some((s) => s.key === k && s.value === "yes");
+  const eq = new Set<Equipment>(["gloves", "first_aid_kit"]);
+  const approach: string[] = [];
+  let team = 2;
+  if (species === "snake") { eq.add("snake_hook"); eq.add("snake_bag"); eq.add("torch"); approach.push("Keep the snake in sight from at least 2 metres", "Clear people and pets from the room first"); }
+  else if (species === "cattle") { eq.add("rope"); team = 4; if (yes("trapped") || yes("cannot_move")) eq.add("crane_or_hoist"); approach.push("Approach from the front-side, out of kicking range"); }
+  else if (species === "bird") { eq.add("carrier_box"); eq.add("scissors"); team = 1; approach.push("Cut kite string on both sides before lifting; don't pull it"); }
+  else if (species === "monkey" || species === "other_wildlife") { eq.add("net"); eq.add("carrier_box"); team = 3; approach.push("Avoid direct eye contact and keep food out of sight"); }
+  else { eq.add("muzzle"); eq.add("blanket"); if (yes("cannot_move") || incidentType === "road_accident") eq.add("stretcher"); else eq.add("catch_pole"); }
+  if (yes("in_traffic")) approach.unshift("Park to shield the animal and approach from the side away from traffic");
+  if (yes("trapped")) { eq.add("rope"); eq.add("ladder"); }
+  if (yes("human_risk")) { team = Math.max(team, 3); approach.push("Move bystanders back before handling"); }
+  return { equipment: EQUIPMENT.filter((e) => eq.has(e)), teamSize: team, approach: approach.slice(0, 3) };
 }
 
 // ---- Demo analyser: keyword rules, used only when no AI credentials exist or AI_MODE=demo. Clearly labelled in the UI.
@@ -107,5 +152,9 @@ export function demoAnalyse(text: string, hasLandmark = false) {
     summary: text.trim() ? `Reported as ${incidentType.replace("_", " ")}${species !== "unknown" ? `, likely ${species}` : ""}.` : "No description given.",
     missingInformation,
     confidence: "low" as const,
+    findings: [], // keyword rules can't read photos
+    language: /(hai|nahi|kutta|khoon|sadak|pada|raha)/i.test(text) ? "hi" : "en",
+    translation: null,
+    responderBrief: ruleBrief(species, signals, incidentType),
   } satisfies AnalysisOutput;
 }

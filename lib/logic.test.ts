@@ -158,3 +158,123 @@ describe("surge simulation", () => {
     expect(made.map((i) => triage(i, [], NOW).level)).toContain("critical");
   });
 });
+
+describe("address and PIN check", async () => {
+  const { checkLocation, sameArea } = await import("./location");
+  const gps = { pincode: "560034", areas: ["Koramangala 4th Block", "Kormangala East"], label: "Koramangala 4th Block, Bengaluru" };
+  it("tolerates spelling slips and suffixes", () => {
+    expect(sameArea("kormangala", "koramangala")).toBe(true);
+    expect(sameArea("indiranagar", "jayanagar")).toBe(false);
+  });
+  it("exact PIN is a match", () => expect(checkLocation({ pincode: "560034" }, gps).status).toBe("match"));
+  it("same area, neighbouring PIN is near, not a mismatch", () => {
+    const pin = { valid: true, areas: ["Koramangala VI Bk"], district: "Bangalore" };
+    expect(checkLocation({ address: "Sony signal, Koramangala 5th block", pincode: "560095" }, gps, pin).status).toBe("match");
+    expect(checkLocation({ pincode: "560095" }, gps, pin).status).toBe("near");
+  });
+  it("a different area is flagged", () => {
+    const pin = { valid: true, areas: ["Yelahanka"], district: "Bangalore" };
+    expect(checkLocation({ address: "Yelahanka new town", pincode: "560064" }, gps, pin).status).toBe("mismatch");
+  });
+  it("a PIN that doesn't exist is flagged; no GPS is unverified", () => {
+    expect(checkLocation({ pincode: "560999" }, gps, { valid: false, areas: [] }).status).toBe("mismatch");
+    expect(checkLocation({ pincode: "560095" }, undefined, { valid: true, areas: ["Koramangala VI Bk"] }).status).toBe("unverified");
+  });
+  it("without GPS, checks the address against the PIN's areas", () => {
+    const pin = { valid: true, areas: ["Koramangala VI Bk"], district: "Bangalore" };
+    expect(checkLocation({ address: "Near Sony signal, Koramangala", pincode: "560095" }, undefined, pin).status).toBe("match");
+    expect(checkLocation({ address: "Yelahanka new town", pincode: "560095" }, undefined, pin).status).toBe("mismatch");
+  });
+});
+
+describe("auto-dispatch", () => {
+  it("sends critical cases to the top match, marked as automatic; leaves low cases for the reporter", async () => {
+    const { autoDispatch } = await import("./view");
+    const crit = make("dog bleeding badly"), low = make("stray dog sleeping outside the temple");
+    const db = { orgs: ORGS, incidents: [crit, low] };
+    expect(autoDispatch(crit, db)).toBeTruthy();
+    expect(crit.status).toBe("request_sent");
+    expect(crit.requests[0].sentBy).toBe("Auto-dispatch");
+    expect(autoDispatch(crit, db)).toBeUndefined(); // never twice
+    expect(autoDispatch(low, db)).toBeUndefined();
+  });
+});
+
+describe("treatment stages", () => {
+  it("admit, update, and discharge closes the case", () => {
+    const inc = make("dog bleeding");
+    applyAction(inc, { type: "send_request", orgId: "o2" }, ORGS, [inc]);
+    applyAction(inc, { type: "respond_request", orgId: "o2", accept: true }, ORGS, [inc]);
+    applyAction(inc, { type: "set_status", orgId: "o2", status: "in_treatment" }, ORGS, [inc]);
+    applyAction(inc, { type: "treatment_update", orgId: "o2", stage: "surgery", note: "fracture pinned" }, ORGS, [inc]);
+    expect(() => applyAction(inc, { type: "treatment_update", orgId: "o1", stage: "recovering" }, ORGS, [inc])).toThrow(WorkflowError);
+    applyAction(inc, { type: "treatment_update", orgId: "o2", stage: "discharged" }, ORGS, [inc]);
+    expect(inc.status).toBe("resolved");
+    expect(inc.treatment!.map((t) => t.stage)).toEqual(["admitted", "surgery", "discharged"]);
+  });
+  it("keeps the decline reason for the coordinator", () => {
+    const inc = make("dog bleeding");
+    applyAction(inc, { type: "send_request", orgId: "o1", actor: "Coordinator" }, ORGS, [inc]);
+    applyAction(inc, { type: "respond_request", orgId: "o1", accept: false, reason: "ambulance busy" }, ORGS, [inc]);
+    expect(inc.requests[0]).toMatchObject({ sentBy: "Coordinator", status: "declined", declineReason: "ambulance busy" });
+  });
+});
+
+describe("recommendations after a decline", () => {
+  it("never re-recommends a partner that declined the case", async () => {
+    const { incidentView } = await import("./view");
+    const inc = make("dog bleeding badly");
+    const db = { orgs: ORGS, incidents: [inc] };
+    const first = incidentView(inc, db, NOW).recommendations[0].org.id;
+    applyAction(inc, { type: "send_request", orgId: first }, ORGS, [inc]);
+    applyAction(inc, { type: "respond_request", orgId: first, accept: false, reason: "busy" }, ORGS, [inc]);
+    expect(incidentView(inc, db, NOW).recommendations.map((r) => r.org.id)).not.toContain(first);
+  });
+});
+
+describe("AI output clean-up and responder brief", async () => {
+  const { normalise, ruleBrief, demoAnalyse: demo } = await import("./ai");
+  it("keeps boxes inside the image and limits the team size", () => {
+    const base = demo("dog bleeding on the road");
+    const out = normalise({ ...base, findings: [{ label: "x", kind: "injury", box: { x: 0.9, y: -0.2, w: 0.5, h: 0.4 } }, { label: "tiny", kind: "other", box: { x: 0.5, y: 0.5, w: 0, h: 0 } }], responderBrief: { equipment: [], teamSize: 9, approach: [] } });
+    expect(out.findings[0].box).toEqual({ x: 0.9, y: 0, w: expect.closeTo(0.1, 5), h: 0.4 });
+    expect(out.findings[1].box).toBeNull();
+    expect(out.responderBrief.teamSize).toBe(4);
+    expect(out.responderBrief.equipment.length).toBeGreaterThan(0); // empty model brief falls back to rules
+  });
+  it("rule brief fits the animal", () => {
+    const sig = (keys: string[]) => keys.map((key) => ({ key: key as never, value: "yes" }));
+    expect(ruleBrief("snake", [], "conflict").equipment).toEqual(expect.arrayContaining(["snake_hook", "snake_bag"]));
+    expect(ruleBrief("cattle", sig(["trapped"]), "trapped").equipment).toContain("crane_or_hoist");
+    expect(ruleBrief("dog", sig(["cannot_move", "in_traffic"]), "road_accident").equipment).toContain("stretcher");
+  });
+});
+
+describe("rescue ETA", async () => {
+  const { rescueEta } = await import("./eta");
+  it("counts down while en route and never claims arrival early", () => {
+    const inc = make("dog bleeding", { assignedOrgId: "o2", status: "en_route", events: [{ at: new Date(NOW - 5 * 60_000).toISOString(), actor: "x", type: "en_route" }] });
+    const org = ORGS.find((o) => o.id === "o2")!;
+    const eta = rescueEta(inc, org, NOW)!;
+    expect(eta.minutes).toBeGreaterThan(0);
+    expect(eta.progress).toBeGreaterThan(0);
+    expect(eta.progress).toBeLessThan(1);
+    expect(rescueEta({ ...inc, status: "on_site" }, org, NOW)!.arrived).toBe(true);
+  });
+});
+
+describe("copilot candidates", async () => {
+  const { candidateActions } = await import("./copilot");
+  it("proposes valid reroute, duplicate-link and ask-reporter actions on the demo data", () => {
+    const db = buildSeed(NOW);
+    const acts = candidateActions(db, NOW);
+    const kinds = new Set(acts.map((a) => a.kind));
+    expect(kinds).toContain("reroute"); // PS-1001 waiting on CityVet past 10 min
+    expect(kinds).toContain("link_duplicate");
+    expect(kinds).toContain("ask_reporter");
+    for (const a of acts) if (a.apply) expect(db.incidents.some((i) => i.id === a.apply!.incidentId)).toBe(true);
+    // a partner that declined is never proposed again
+    const reroute = acts.find((a) => a.kind === "reroute" && a.caseCode === "PS-1001")!;
+    expect(reroute.apply!.body.orgId).not.toBe("o1");
+  });
+});

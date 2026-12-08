@@ -5,16 +5,17 @@ import { ArcLayer, ScatterplotLayer } from "@deck.gl/layers";
 import { MapboxOverlay } from "@deck.gl/mapbox";
 import * as maplibregl from "maplibre-gl";
 import { useReducedMotion } from "motion/react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Org } from "@/lib/schemas";
 import type { IncidentView } from "@/lib/view";
-import { BENGALURU, MAP_STYLE } from "../maps";
+import { BENGALURU, MAP_CREDIT, MAP_STYLE } from "../maps";
 import { LEVEL_RGB } from "../ui";
 
 type Pt = IncidentView & { pos: [number, number] };
 
 /** 3D command-centre map: hotspot columns, pulsing cases, and arcs from rescue groups to their cases. */
-export default function MapView({ incidents, orgs, selected, onSelect, dark }: { incidents: IncidentView[]; orgs: Org[]; selected?: string; onSelect: (id: string) => void; dark: boolean }) {
+export default function MapView({ incidents, orgs, selected, onSelect }: { incidents: IncidentView[]; orgs: Org[]; selected?: string; onSelect: (id: string) => void }) {
+  const [view, setView] = useState<"satellite" | "streets">("satellite");
   const box = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
   const overlay = useRef<MapboxOverlay | null>(null);
@@ -22,20 +23,22 @@ export default function MapView({ incidents, orgs, selected, onSelect, dark }: {
   const onSelectRef = useRef(onSelect);
   useEffect(() => { onSelectRef.current = onSelect; });
 
-  // create the map once per theme
+  // create the map once per base layer
   useEffect(() => {
-    const m = new maplibregl.Map({ container: box.current!, style: dark ? MAP_STYLE.dark : MAP_STYLE.light, center: BENGALURU, zoom: 10.6, pitch: 50, bearing: -18, attributionControl: { compact: true } });
+    const m = new maplibregl.Map({ container: box.current!, style: view === "satellite" ? MAP_STYLE.satellite : MAP_STYLE.light, center: BENGALURU, zoom: 10.6, pitch: 50, bearing: -18, attributionControl: false });
     m.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
     const o = new MapboxOverlay({ interleaved: false, layers: [] });
     m.addControl(o);
     map.current = m;
     overlay.current = o;
     return () => { overlay.current = null; map.current = null; m.remove(); };
-  }, [dark]);
+  }, [view]);
 
   // layers, re-built each animation frame so critical cases pulse
   useEffect(() => {
     const pts: Pt[] = incidents.filter((i) => i.report.lat !== undefined).map((i) => ({ ...i, pos: [i.report.lng!, i.report.lat!] }));
+    // estimated van positions along the straight route, from the ETA model
+    const vans = incidents.flatMap((i) => (i.status === "en_route" && i.eta ? [{ code: i.code, pos: [i.eta.from.lng + (i.eta.to.lng - i.eta.from.lng) * i.eta.progress, i.eta.from.lat + (i.eta.to.lat - i.eta.from.lat) * i.eta.progress] as [number, number], minutes: i.eta.minutes }] : []));
     const orgById = new Map(orgs.map((o) => [o.id, o]));
     const arcs = pts.flatMap((i) => i.requests.filter((r) => r.status !== "declined").flatMap((r) => {
       const o = orgById.get(r.orgId);
@@ -60,6 +63,10 @@ export default function MapView({ incidents, orgs, selected, onSelect, dark }: {
             id: "orgs", data: orgs, getPosition: (o) => [o.lng, o.lat], getRadius: 9, radiusUnits: "pixels", stroked: true, lineWidthUnits: "pixels", getLineWidth: 3,
             getFillColor: [255, 255, 255], getLineColor: [15, 118, 110],
           }),
+          new ScatterplotLayer<(typeof vans)[number]>({
+            id: "vans", data: vans, getPosition: (d) => d.pos, radiusUnits: "pixels", stroked: true, lineWidthUnits: "pixels", pickable: true,
+            getRadius: 7 + pulse * 3, getFillColor: [255, 255, 255], getLineColor: [14, 165, 233], getLineWidth: 3, updateTriggers: { getRadius: pulse },
+          }),
           new ScatterplotLayer<Pt>({
             id: "pulse", data: pts.filter((p) => p.triage.level === "critical"), getPosition: (d) => d.pos, radiusUnits: "pixels",
             getRadius: 10 + pulse * 18, getFillColor: [220, 38, 38, Math.round(120 * (1 - pulse))], updateTriggers: { getRadius: pulse, getFillColor: pulse },
@@ -72,13 +79,13 @@ export default function MapView({ incidents, orgs, selected, onSelect, dark }: {
             onClick: ({ object }) => object && onSelectRef.current(object.id),
           }),
         ],
-        getTooltip: ({ object }) => (object && "code" in object ? `${object.code} · ${object.triage.level.replace("_", " ")}\n${object.report.locationText}` : object && "name" in object ? `${object.name}` : null),
+        getTooltip: ({ object }) => (object && "minutes" in object ? `Rescue vehicle for ${object.code}: about ${object.minutes} min away (estimate)` : object && "code" in object && "triage" in object ? `${object.code} · ${object.triage.level.replace("_", " ")}\n${object.report.locationText}` : object && "name" in object ? `${object.name}` : null),
       });
       if (!reduce) raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [incidents, orgs, selected, reduce, dark]);
+  }, [incidents, orgs, selected, reduce, view]);
 
   // fly to the selected case (not on first open: start from the city overview)
   const firstSelected = useRef(selected);
@@ -92,10 +99,17 @@ export default function MapView({ incidents, orgs, selected, onSelect, dark }: {
 
   return (
     <div className="relative">
-      <div ref={box} className="h-[600px] w-full overflow-hidden rounded-2xl" />
-      <div className="pointer-events-none absolute bottom-3 left-3 rounded-xl bg-white/90 p-2.5 text-[11px] shadow dark:bg-black/70 dark:text-stone-200">
+      <div ref={box} className="h-[640px] w-full overflow-hidden rounded-xl" />
+      <div className="absolute left-3 top-3 flex rounded-lg bg-white/95 p-0.5 text-xs shadow" role="group" aria-label="Map base layer">
+        {(["satellite", "streets"] as const).map((v) => (
+          <button key={v} onClick={() => setView(v)} aria-pressed={view === v} className={`rounded-md px-2.5 py-1 capitalize ${view === v ? "bg-slate-900 text-white" : "text-slate-700"}`}>{v}</button>
+        ))}
+      </div>
+      <p className="mt-1 text-[10px] text-slate-400">{MAP_CREDIT}</p>
+      <div className="pointer-events-none absolute bottom-7 left-3 rounded-lg bg-white/95 p-2.5 text-[11px] text-slate-700 shadow">
         <p className="font-semibold">Map key</p>
         <p><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-red-600" />Critical (pulsing) · <span className="mr-1 inline-block h-2.5 w-2.5 rounded-full border-2 border-teal-700 bg-white" />Rescue group</p>
+        <p><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full border-2 border-sky-500 bg-white" />Rescue vehicle, estimated</p>
         <p>Columns: hotspots (taller = more urgent cases) · Arcs: requests sent / accepted</p>
       </div>
     </div>
