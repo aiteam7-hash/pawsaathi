@@ -551,6 +551,7 @@ function Row({ ok, label, hint }: { ok: boolean; label: string; hint: string }) 
 function SettingsTab({ data, reload }: { data: Data; reload: () => void }) {
   const [pw, setPw] = useState({ old: "", next: "", confirm: "" });
   const [busy, setBusy] = useState(false);
+  const [mailBusy, setMailBusy] = useState(false);
   const s = data.system;
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -578,10 +579,15 @@ function SettingsTab({ data, reload }: { data: Data; reload: () => void }) {
         <ul className="mt-2 divide-y divide-slate-100">
           <Row ok={s.supabase} label="Database: Supabase" hint={s.supabase ? "Connected" : "Using the local file (data/db.json). Required before deploying to Vercel."} />
           <Row ok={s.google} label="Google sign-in" hint={s.google ? "Enabled through Supabase Auth" : "Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY"} />
-          <Row ok={s.mail} label="Email (SMTP)" hint={s.mail ? "Codes and case updates are emailed" : "Set SMTP_HOST, SMTP_USER, SMTP_PASS. Until then emails are only logged."} />
+          <Row ok={s.mail} label="Email (SMTP)" hint={s.mail ? "Codes and case updates are emailed" : "Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS in Vercel, then redeploy. Until then emails are only logged."} />
           <Row ok={s.ai.claude} label={`AI main: Claude (${s.ai.claudeModel})`} hint={s.ai.claude ? "Photo and text analysis, copilot, registration checks" : "Set ANTHROPIC_API_KEY"} />
           <Row ok={s.ai.gemini} label={`AI backup: Gemini (${s.ai.geminiModel})`} hint={s.ai.gemini ? "Used when Claude fails" : "Optional: set GEMINI_API_KEY (free tier)"} />
         </ul>
+        <button type="button" className={`${btn.secondary} mt-3`} disabled={!s.mail || mailBusy} onClick={async () => {
+          setMailBusy(true);
+          try { const d = await adminPost({ type: "test_email" }); toast.success(`Test email sent to ${d.to}. Check the inbox (and spam).`); }
+          catch (err) { toast.error((err as Error).message); } finally { setMailBusy(false); }
+        }}>{mailBusy && <Loader2 className="h-4 w-4 animate-spin" />}Send me a test email</button>
       </div>
     </div>
   );

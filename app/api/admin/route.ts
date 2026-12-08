@@ -65,6 +65,7 @@ const Act = z.discriminatedUnion("type", [
     complainant: z.string().trim().max(150),
   }),
   z.object({ type: z.literal("legal_delete"), id: z.string() }),
+  z.object({ type: z.literal("test_email") }),
 ]);
 
 export async function POST(req: Request) {
@@ -75,6 +76,10 @@ export async function POST(req: Request) {
   if (!parsed.success) return Response.json({ error: parsed.error.issues[0]?.message ?? "Invalid request" }, { status: 400 });
   const a = parsed.data;
   const actor = me.email;
+  if (a.type === "test_email") {
+    const r = await sendMail(me.email, "PawSaathi test email", ["This is a test email from your PawSaathi admin panel.", "If you can read this, organisation access codes, reporter codes and case updates will be delivered."], { label: "Open the admin panel", url: `${appUrl(req)}/admin` });
+    return r.sent ? Response.json({ ok: true, to: me.email }) : Response.json({ error: r.error }, { status: 502 });
+  }
   type R = { error: string; status?: number } | Record<string, unknown>;
 
   // Regenerating needs the code outside the write so it can be emailed afterwards.

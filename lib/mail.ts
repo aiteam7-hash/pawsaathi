@@ -31,8 +31,10 @@ ${cta ? `<p style="margin:20px 0"><a href="${esc(cta.url)}" style="background:#0
     await transport.sendMail({ from: process.env.MAIL_FROM || `${APP_NAME} <${process.env.SMTP_USER}>`, to, subject, text: text.replace(/\*\*/g, ""), html });
     return { sent: true };
   } catch (e) {
-    console.error("[mail] send failed:", e instanceof Error ? e.message : e);
-    return { sent: false, error: "The email could not be sent" };
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error("[mail] send failed:", msg);
+    transport = null; // rebuild next time, in case settings changed
+    return { sent: false, error: /Invalid login|BadCredentials|535/i.test(msg) ? "Gmail rejected the login: use a 16-character App Password, not your normal password" : `The email could not be sent (${msg.slice(0, 120)})` };
   }
 }
 
