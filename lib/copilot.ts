@@ -1,7 +1,7 @@
-import Anthropic from "@anthropic-ai/sdk";
-import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import { structured } from "./llm";
 import { z } from "zod";
-import type { DB } from "./store";
+import type { Incident, Org } from "./schemas";
+type DB = { orgs: Org[]; incidents: Incident[] };
 import { LEVEL_LABEL } from "./triage";
 import { ESCALATE_MINUTES, incidentView, type IncidentView } from "./view";
 import { OPEN } from "./workflow";
@@ -109,7 +109,6 @@ const SYSTEM = `You are the copilot for an animal-rescue coordinator in Bengalur
 Write "briefing": 2-4 short, plain sentences for a busy coordinator. Lead with what needs action now, cite case codes (e.g. PS-1001) and partner names exactly as given. No greetings, no filler, no medical advice.
 Return "ranked": the candidate action ids you recommend, most urgent first, each with "why": one short sentence grounded only in the given facts. Use only ids from the candidates; you may drop weak ones. Never invent cases, partners or numbers.`;
 
-let client: Anthropic | null = null;
 
 export type CopilotResult = { briefing: string; actions: (CopilotAction & { why?: string })[]; source: "ai" | "rules"; at: string };
 
@@ -118,22 +117,10 @@ export async function copilot(db: DB, now = Date.now()): Promise<CopilotResult> 
   const at = new Date(now).toISOString();
   const fallback: CopilotResult = { briefing: rulesBriefing(db, actions, now), actions, source: "rules", at };
   if (process.env.AI_MODE === "demo") return fallback;
-  try {
-    client ??= new Anthropic({ timeout: 30_000, maxRetries: 1 });
-    const res = await client.messages.parse({
-      model: process.env.AI_MODEL || "claude-opus-5-5",
-      max_tokens: 2000,
-      system: SYSTEM,
-      output_config: { effort: "low", format: zodOutputFormat(Ranked) },
-      messages: [{ role: "user", content: JSON.stringify({ now: at, situation: situation(db, now), candidates: actions.map(({ id, title, reason }) => ({ id, title, reason })) }) }],
-    });
-    const out = res.parsed_output;
-    if (res.stop_reason === "refusal" || !out) return fallback;
-    const byId = new Map(actions.map((a) => [a.id, a]));
-    const ranked = out.ranked.flatMap((r) => (byId.has(r.id) ? [{ ...byId.get(r.id)!, why: r.why }] : [])); // drop anything not in the list
-    return { briefing: out.briefing, actions: ranked.length || !actions.length ? ranked : actions, source: "ai", at };
-  } catch (e) {
-    if (!(e instanceof Anthropic.CredentialsError)) console.error("[copilot] falling back to rules:", e instanceof Error ? e.message : e);
-    return fallback;
-  }
+  const res = await structured({ system: SYSTEM, schema: Ranked, maxTokens: 2000, timeoutMs: 30_000, text: JSON.stringify({ now: at, situation: situation(db, now), candidates: actions.map(({ id, title, reason }) => ({ id, title, reason })) }) });
+  if (!res.ok) return fallback;
+  const out = res.data;
+  const byId = new Map(actions.map((a) => [a.id, a]));
+  const ranked = out.ranked.flatMap((r) => (byId.has(r.id) ? [{ ...byId.get(r.id)!, why: r.why }] : [])); // drop anything not in the list
+  return { briefing: out.briefing, actions: ranked.length || !actions.length ? ranked : actions, source: "ai", at };
 }

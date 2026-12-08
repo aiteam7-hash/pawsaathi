@@ -7,7 +7,7 @@ const P = {
   hospital: ["Triage on arrival: breathing, bleeding, consciousness", "Pain relief and stabilisation", "X-ray and blood work within the first hour", "Surgery or treatment plan approved by the duty vet", "Recovery ward, then release, foster or adoption"],
   wildlife: ["Species identified from the photo before leaving", "Trained handlers with hooks, tongs and bags dispatched", "Animal secured without harm to it or people", "Health check by a wildlife vet", "Released in a suitable habitat under Forest Department rules"],
 };
-export const ORGS: Org[] = [
+const RAW_ORGS: Org[] = [
   { id: "o1", name: "Paws First Rescue (demo)", type: "ngo", species: ["dog", "cat"], capabilities: ["ambulance", "rescue_equipment"], lat: 12.934, lng: 77.62, area: "Koramangala", open24h: true, capacity: 4, phone: "+91 90000 00001",
     address: "14, 6th Cross, Koramangala 5th Block, Bengaluru 560095", about: "Street-animal rescue with two ambulances covering south-east Bengaluru.", hours: "24 hours, every day", services: ["Animal ambulance", "On-site first aid", "Rescue from drains and heights", "Transport to partner hospitals"], vetsOnDuty: 1, beds: 12, avgResponseMin: 18, process: P.rescue },
   { id: "o2", name: "CityVet 24x7 Animal Hospital (demo)", type: "vet", species: ["all"], capabilities: ["emergency_vet", "ambulance"], lat: 12.9719, lng: 77.6412, area: "Indiranagar", open24h: true, capacity: 6, phone: "+91 90000 00002",
@@ -27,6 +27,17 @@ export const ORGS: Org[] = [
   { id: "o9", name: "South Bengaluru Snake Rescuers (demo)", type: "ngo", species: ["snake"], capabilities: ["snake_handling"], lat: 12.92, lng: 77.55, area: "Banashankari", open24h: true, capacity: 2, phone: "+91 90000 00009",
     address: "Banashankari 2nd Stage, Bengaluru 560070", about: "Volunteer snake rescuers trained in safe capture and release.", hours: "24 hours, every day", services: ["Snake rescue", "Snake identification", "Safe release"], vetsOnDuty: 0, beds: 0, avgResponseMin: 20, process: P.wildlife },
 ];
+// Demo partners: active, with team sizes and treatment levels derived from their capabilities.
+export const ORGS: Org[] = RAW_ORGS.map((o) => {
+  const vet = o.capabilities.includes("emergency_vet");
+  return {
+    ...o,
+    isDemo: true,
+    status: "active",
+    teams: { rescue: o.capabilities.some((c) => ["ambulance", "rescue_equipment", "snake_handling", "large_animal"].includes(c)) ? 3 : 1, operation: o.capabilities.includes("ambulance") ? 2 : 0, treatment: o.vetsOnDuty },
+    treatmentLevels: vet ? (o.services.some((x) => /surgery/i.test(x)) ? ["first_aid", "minor", "major", "surgery"] : ["first_aid", "minor"]) : ["first_aid"],
+  };
+});
 
 type SeedCase = {
   min: number; // minutes ago
@@ -101,7 +112,7 @@ export function buildSeed(now = Date.now()) {
       events,
     } satisfies Incident;
   });
-  return { orgs: ORGS, incidents };
+  return { orgs: structuredClone(ORGS), incidents };
 }
 
 // "Simulate surge" for the multi-incident demo: realistic reports arriving one by one.

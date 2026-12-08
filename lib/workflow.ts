@@ -28,7 +28,7 @@ export function createIncident(input: CreateIncidentInput, existingCodes: Set<st
     code: newCode(existingCodes),
     createdAt: at,
     isDemo: false,
-    report: { ...input },
+    report: (({ emailToken: _t, ...r }) => r)(input),
     analysis: null,
     answers: {},
     status: "new",
@@ -147,5 +147,12 @@ export function applyAction(inc: Incident, action: Exclude<Action, { type: "retr
     case "note":
       log(action.actor, "note", action.text);
       return;
+    case "rate_org": {
+      if (!inc.assignedOrgId) throw new WorkflowError("No organisation handled this case");
+      if (isOpen(inc.status)) throw new WorkflowError("Rate the team after the case is resolved or closed");
+      inc.rating = { stars: action.stars, note: action.note, by: action.actor, at };
+      log(action.actor, "rated", `${orgName(inc.assignedOrgId)} rated ${action.stars}/5${action.note ? `: ${action.note}` : ""}`);
+      return;
+    }
   }
 }

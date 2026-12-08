@@ -1,6 +1,14 @@
 # Architecture
 
-One Next.js (App Router, TypeScript) app. No microservices, no external database for the hackathon.
+One Next.js (App Router, TypeScript) app. Data lives in Supabase (Postgres + Storage) in production, or `data/db.json` locally. Setup: [SETUP.md](SETUP.md).
+
+## Accounts and roles (added)
+- **Citizens** never need an account to report. Optional: verify an email with a 6-digit code (`/api/verify`) to get the case ID and updates by email, or sign in with Google.
+- **Organisations** sign in with Google (Supabase Auth), register (`/org/register`: photo, teams, facilities, treatment levels), start `pending`, and enter the emailed access code once per device (`/org/verify`). Only `active` orgs get requests.
+- **Admins** (`ADMIN_EMAILS`) get `/admin`: approve, suspend (auto-expires), ban (+ blacklist), reactivate, issue new access codes, adjust scores, file legal cases (PDF export), and an activity log.
+- **Access codes** are stored as a scrypt hash (to check) and sealed with an RSA public key (to reveal). The private key is AES-encrypted with the master admin password, so revealing needs that password (`lib/security.ts`).
+- **Rescue score** (`lib/scoring.ts`) is computed on read from case history plus admin adjustments; matching adds it, and the AI's `treatmentNeed` routes major cases to hospitals with surgery.
+- **AI chain** (`lib/llm.ts`): Claude first, Gemini on failure, demo rules when neither is configured.
 
 ```
 app/

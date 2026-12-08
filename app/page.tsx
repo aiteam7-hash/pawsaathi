@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Org } from "@/lib/schemas";
 import type { IncidentView } from "@/lib/view";
 import { OPEN } from "@/lib/workflow";
+import { AccountMenu } from "./account";
 import { GalaxyHero } from "./hero/galaxy/GalaxyHero";
 import { Brand, LevelBadge, SPECIES_ICON, STATUS_TEXT, timeAgo, usePoll } from "./ui";
 
@@ -16,9 +17,8 @@ const TYPE_LABEL: Record<Org["type"], string> = { ngo: "Rescue group", shelter: 
 
 const NAV = [
   { href: "/partners", label: "Partners" },
-  { href: "/portal", label: "Partner portal" },
-  { href: "/dashboard", label: "Command centre" },
   { href: "/me", label: "My reports" },
+  { href: "/signin?as=org", label: "For rescue teams" },
 ];
 
 // One orchestrated load sequence for the hero text; nothing else on the page animates on load.
@@ -45,10 +45,12 @@ export default function Home() {
         <GalaxyHero />
         <nav className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-5 py-5" aria-label="Main">
           <Brand dark />
-          <div className="hidden items-center gap-6 text-sm text-slate-300 md:flex">
-            {NAV.map((n) => <Link key={n.href} href={n.href} className="transition hover:text-white">{n.label}</Link>)}
+          <div className="flex items-center gap-6">
+            <div className="hidden items-center gap-6 text-sm text-slate-300 md:flex">
+              {NAV.map((n) => <Link key={n.href} href={n.href} className="transition hover:text-white">{n.label}</Link>)}
+            </div>
+            <AccountMenu dark />
           </div>
-          <Link href="/me" className="text-sm text-slate-300 hover:text-white md:hidden">My reports</Link>
         </nav>
 
         <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-5 pb-20">
@@ -68,7 +70,7 @@ export default function Home() {
                 <button className="rounded-r-full border border-l-0 border-white/15 bg-white/10 px-4 text-sm font-medium backdrop-blur transition hover:bg-white/20">Track a report</button>
               </form>
             </motion.div>
-            <motion.p {...rise(3)} className="mt-6 text-sm text-slate-400">No sign-up. Works in English, Hindi and Kannada.</motion.p>
+            <motion.p {...rise(3)} className="mt-6 text-sm text-slate-400">No sign-up needed in an emergency. Works in English, Hindi and Kannada.</motion.p>
           </div>
         </div>
         <p className="pb-4 text-center text-[11px] text-slate-400">Star field rendered live on your GPU with vgpu. Move your pointer over it.</p>
@@ -143,11 +145,28 @@ export default function Home() {
         </div>
       </section>
 
+      <section className="mx-auto max-w-6xl px-5 pb-20" aria-labelledby="join">
+        <div className="relative overflow-hidden rounded-3xl bg-[#0b1220] p-8 text-white sm:p-12">
+          <div className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-teal-500/25 blur-3xl" />
+          <div className="relative grid gap-8 md:grid-cols-[1.3fr_1fr] md:items-end">
+            <div>
+              <p className="text-sm font-medium text-teal-300">For NGOs, shelters, vets and wildlife teams</p>
+              <h2 id="join" className="font-display mt-2 text-4xl leading-tight sm:text-5xl">Get the cases your team is built for.</h2>
+              <p className="mt-4 max-w-lg text-slate-300">Register once with Google, tell us your teams, facilities and the treatment you can give. Our AI reads every report and routes it by species, injury and distance. Good work raises your rescue score, and a higher score brings more requests.</p>
+            </div>
+            <div className="space-y-3">
+              <Link href="/signin?as=org" className="flex items-center justify-center gap-2 rounded-full bg-teal-500 px-6 py-3.5 font-semibold text-[#03201d] transition hover:bg-teal-400">Register your organisation</Link>
+              <p className="text-center text-xs text-slate-400">Every organisation is verified before it receives requests.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <footer className="bg-[#060a12] text-slate-400">
         <div className="mx-auto flex max-w-6xl flex-col gap-8 px-5 py-12 md:flex-row md:items-start md:justify-between">
           <div className="max-w-sm">
             <Brand dark />
-            <p className="mt-3 text-xs leading-relaxed">Hackathon prototype. Rescue partners, their availability and their responses are simulated. AI readings are suggestions, never veterinary diagnoses.</p>
+            <p className="mt-3 text-xs leading-relaxed">Partners marked (demo) are simulated. AI readings are suggestions, never veterinary diagnoses.</p>
           </div>
           <nav className="grid grid-cols-2 gap-x-10 gap-y-2 text-sm" aria-label="Footer">
             {[{ href: "/report", label: "Report an animal" }, ...NAV].map((n) => <Link key={n.href} href={n.href} className="hover:text-white">{n.label}</Link>)}

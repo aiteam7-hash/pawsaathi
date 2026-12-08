@@ -1,10 +1,12 @@
 "use client";
-import { AlertTriangle, ArrowLeft, Camera, Check, CircleHelp, Loader2, MapPin, Mic, Square, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Camera, Check, CircleHelp, Loader2, Mail, MailCheck, MapPin, Mic, Square, X } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useMe } from "../account";
+import { resizePhoto } from "../photo";
 import { toast } from "sonner";
 import type { LocationCheck } from "@/lib/schemas";
 import type { IncidentView } from "@/lib/view";
@@ -19,16 +21,6 @@ type Point = { lat: number; lng: number };
 const PIN_RE = /^[1-9]\d{5}$/;
 
 /** Downscale in the browser so uploads stay small on mobile data (max 1024 px, JPEG). */
-async function resizePhoto(file: File): Promise<string> {
-  const bmp = await createImageBitmap(file);
-  const scale = Math.min(1, 1024 / Math.max(bmp.width, bmp.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bmp.width * scale);
-  canvas.height = Math.round(bmp.height * scale);
-  canvas.getContext("2d")!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/jpeg", 0.8);
-}
-
 type Recognition = { lang: string; interimResults: boolean; onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void; onend: () => void; onerror: () => void; start: () => void; stop: () => void };
 const getRecognition = (): (new () => Recognition) | undefined => {
   const w = window as unknown as Record<string, new () => Recognition>;
@@ -49,6 +41,7 @@ export default function ReportPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [result, setResult] = useState<{ incident: IncidentView; dispatchedTo?: string }>();
+  const [verified, setVerified] = useState<Verified>();
 
   // setState only inside the geolocation callbacks, so this is safe to run from an effect.
   const requestPosition = () => {
@@ -88,6 +81,7 @@ export default function ReportPage() {
         body: JSON.stringify({
           photo, description, locationText: address, pincode: pinValid ? pincode : undefined,
           locationSource: point && !pin ? "gps" : "manual", ...(point ?? {}),
+          ...(verified ? { reporterEmail: verified.email, emailToken: verified.token } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -178,6 +172,8 @@ export default function ReportPage() {
         {check && (address.trim() || pinValid || point) && <CheckLine check={check} onUseGps={() => setUseGps(true)} onDifferent={() => { setUseGps(false); setPin(undefined); setCheck(undefined); }} usingGps={useGps} />}
       </section>
 
+      <EmailStep value={verified} onChange={setVerified} />
+
       {error && <p role="alert" className="mt-4 flex gap-2 rounded-xl bg-red-50 p-3 text-sm text-red-800"><AlertTriangle className="h-4 w-4 shrink-0" />{error}</p>}
 
       <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white/95 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
@@ -190,6 +186,81 @@ export default function ReportPage() {
         </div>
       </div>
     </main>
+  );
+}
+
+type Verified = { email: string; token?: string };
+
+/** Optional: verify an email with a 6-digit code so the case ID and updates are emailed. Never blocks the report. */
+function EmailStep({ value, onChange }: { value?: Verified; onChange: (v?: Verified) => void }) {
+  const { me } = useMe();
+  const [open, setOpen] = useState(false);
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [stage, setStage] = useState<"email" | "code">("email");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ error?: boolean; text: string }>();
+
+  useEffect(() => {
+    if (me?.role === "user" && !value) onChange({ email: me.email });
+  }, [me, value, onChange]);
+
+  const call = async (body: object) => {
+    setBusy(true);
+    setMsg(undefined);
+    try {
+      const r = await fetch("/api/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error ?? "That didn't work");
+      return d;
+    } catch (e) {
+      setMsg({ error: true, text: e instanceof Error ? e.message : "That didn't work" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (value) {
+    return (
+      <p className="mt-4 flex items-center gap-2 rounded-2xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-900">
+        <MailCheck className="h-4 w-4 shrink-0" /><span className="min-w-0 flex-1 truncate">Updates go to <strong>{value.email}</strong></span>
+        {!me && <button type="button" className="text-xs underline" onClick={() => { onChange(undefined); setStage("email"); setCode(""); }}>Change</button>}
+      </p>
+    );
+  }
+  if (!open) {
+    return (
+      <button type="button" onClick={() => setOpen(true)} className="mt-4 flex w-full items-center gap-3 rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-3 text-left text-sm text-slate-600 hover:border-teal-600">
+        <Mail className="h-4 w-4 text-teal-700" /><span><span className="font-medium text-slate-900">Get the case ID by email</span> <span className="text-slate-500">(optional)</span></span>
+      </button>
+    );
+  }
+  return (
+    <section className="mt-4 rounded-2xl border border-slate-200 bg-white p-4" aria-labelledby="email-h">
+      <h2 id="email-h" className="text-sm font-medium text-slate-900">Your email <span className="font-normal text-slate-500">(optional)</span></h2>
+      <p className="mt-0.5 text-xs text-slate-500">We send a 6-digit code to check it, then your case ID and updates.</p>
+      {stage === "email" ? (
+        <div className="mt-2 flex gap-2">
+          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" autoComplete="email" inputMode="email"
+            className="min-w-0 flex-1 rounded-xl border border-slate-300 px-3 py-2.5 text-base focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20" />
+          <button type="button" disabled={busy || !/^\S+@\S+\.\S+$/.test(email)} className="rounded-xl bg-slate-900 px-4 text-sm font-medium text-white disabled:opacity-40"
+            onClick={async () => { const d = await call({ email }); if (d) { setStage("code"); setMsg({ text: d.sent ? `Code sent to ${email}` : d.devCode ? `Email isn't set up yet. Dev code: ${d.devCode}` : d.error ?? "Couldn't send the email" }); } }}>
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : "Send code"}
+          </button>
+        </div>
+      ) : (
+        <div className="mt-2 flex gap-2">
+          <input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6-digit code" inputMode="numeric" autoComplete="one-time-code"
+            className="tabular min-w-0 flex-1 rounded-xl border border-slate-300 px-3 py-2.5 text-base tracking-widest focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20" />
+          <button type="button" disabled={busy || code.length !== 6} className="rounded-xl bg-teal-700 px-4 text-sm font-medium text-white disabled:opacity-40"
+            onClick={async () => { const d = await call({ email, code }); if (d?.token) onChange({ email, token: d.token }); }}>
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : "Verify"}
+          </button>
+        </div>
+      )}
+      {msg && <p role={msg.error ? "alert" : "status"} className={`mt-2 text-xs ${msg.error ? "text-red-700" : "text-slate-600"}`}>{msg.text}</p>}
+      {stage === "code" && <button type="button" className="mt-1 text-xs text-slate-500 underline" onClick={() => { setStage("email"); setCode(""); setMsg(undefined); }}>Use a different email</button>}
+    </section>
   );
 }
 

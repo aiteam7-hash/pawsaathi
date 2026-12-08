@@ -1,4 +1,5 @@
 "use client";
+import { RequireRole } from "../../account";
 import { AlertTriangle, Check, ClipboardCheck, ExternalLink, HeartPulse, Inbox, Loader2, MapPin, Phone, Siren, Truck, X } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -7,13 +8,14 @@ import { toast } from "sonner";
 import { distanceKm } from "@/lib/matching";
 import type { LocationCheck, Org, Status, TreatmentStage } from "@/lib/schemas";
 import type { IncidentView } from "@/lib/view";
+import { TIER_LABEL, type OrgScore } from "@/lib/scoring";
 import { NEXT } from "@/lib/workflow";
 import { activeFor, median, ORG_TYPE } from "../../partners/shared";
 import { AppShell, btn, FindingList, fmtDuration, LevelBadge, OriginalAndTranslation, PhotoEvidence, postAction, ResponderBrief, SPECIES_ICON, SPECIES_LABEL, STATUS_TEXT, StatusBadge, timeAgo, TREATMENT_LABEL, TreatmentTrack, usePoll } from "../../ui";
 
 const RouteMap = dynamic(() => import("../../maps").then((m) => m.RouteMap), { ssr: false, loading: () => <div className="h-48 animate-pulse rounded-xl bg-slate-200" /> });
 
-type Data = { incidents: IncidentView[]; orgs: Org[]; now: number };
+type Data = { incidents: IncidentView[]; orgs: Org[]; now: number; scores?: Record<string, OrgScore>; viewer?: "admin" | "org" };
 type Tab = "incoming" | "active" | "ward" | "history";
 
 const DECLINE_REASONS = ["Ambulance out on another rescue", "No beds free", "Outside our area", "Can't handle this species"];
@@ -26,7 +28,7 @@ const CHECK_TONE: Record<LocationCheck["status"], { cls: string; label: string }
   unverified: { cls: "bg-slate-50 text-slate-700 border-slate-200", label: "Address not verified" },
 };
 
-export default function PartnerPortal({ params }: PageProps<"/portal/[id]">) {
+function PartnerPortalInner({ params }: PageProps<"/portal/[id]">) {
   const { id } = use(params);
   const { data, error, reload } = usePoll<Data>("/api/incidents", 6_000);
   const [tab, setTab] = useState<Tab>("incoming");
@@ -78,6 +80,20 @@ export default function PartnerPortal({ params }: PageProps<"/portal/[id]">) {
     <AppShell active="/portal" title={org.name} subtitle={`${ORG_TYPE[org.type]} in ${org.area}, ${org.hours.toLowerCase()}`}
       actions={<Link href={`/partners/${org.id}`} className={btn.secondary}><ExternalLink className="h-4 w-4" /> Public profile</Link>}>
       {error && <p role="alert" className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{error}</p>}
+      {data.viewer === "admin" && <p className="mb-3 rounded-lg bg-violet-50 px-3 py-2 text-sm text-violet-900">You are viewing this dashboard as an admin. Actions you take here are recorded under your name.</p>}
+      {data.scores?.[id] && (() => {
+        const sc = data.scores[id];
+        return (
+          <section className="mb-4 flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-white p-4" aria-label="Rescue score">
+            <div className="tabular grid h-14 w-14 place-items-center rounded-full border-4 border-teal-600 text-lg font-semibold text-slate-900">{sc.score}</div>
+            <div className="min-w-0 flex-1">
+              <p className="font-medium text-slate-900">Rescue score: {TIER_LABEL[sc.tier]}</p>
+              <p className="text-sm text-slate-600">Higher scores get more requests. Accept quickly, resolve cases and avoid leaving requests unanswered. Very low scores can lead to suspension.</p>
+            </div>
+            <p className="text-xs text-slate-500">{sc.stats.resolved} resolved · {sc.stats.declined} declined · {sc.stats.ignored} unanswered</p>
+          </section>
+        );
+      })()}
 
       {/* KPI strip: every number is computed from live case data */}
       <section className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200 md:grid-cols-5" aria-label="Today at a glance">
@@ -341,4 +357,8 @@ function WardRow({ inc, orgId, now, busy, act }: { inc: IncidentView; orgId: str
       </form>
     </li>
   );
+}
+
+export default function PartnerPortal(props: Parameters<typeof PartnerPortalInner>[0]) {
+  return <RequireRole roles={["admin", "org"]} as="org"><PartnerPortalInner {...props} /></RequireRole>;
 }

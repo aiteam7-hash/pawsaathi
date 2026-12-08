@@ -1,8 +1,9 @@
 import { duplicateCandidates } from "./duplicates";
 import { rescueEta } from "./eta";
 import { recommendOrgs } from "./matching";
+import { scoreMap } from "./scoring";
 import type { Incident, Org } from "./schemas";
-import type { DB } from "./store";
+type DB = { orgs: Org[]; incidents: Incident[] };
 import { effectiveSignals, pickFollowUps, triage } from "./triage";
 import { applyAction, isOpen } from "./workflow";
 
@@ -21,7 +22,7 @@ export function incidentView(inc: Incident, db: DB, now = Date.now()) {
     signals: effectiveSignals(inc),
     followUps: pickFollowUps(inc),
     // a partner that already declined this case is never recommended for it again
-    recommendations: isOpen(inc.status) && !inc.assignedOrgId ? recommendOrgs(inc, t.level, db.orgs.filter((o) => !inc.requests.some((r) => r.orgId === o.id && r.status === "declined")), active) : [],
+    recommendations: isOpen(inc.status) && !inc.assignedOrgId ? recommendOrgs(inc, t.level, db.orgs.filter((o) => !inc.requests.some((r) => r.orgId === o.id && r.status === "declined")), active, 3, scoreMap(db, now)) : [],
     duplicates: duplicateCandidates(inc, db.incidents),
     linkedReports: linked.map((i) => ({ id: i.id, code: i.code, description: i.report.description, createdAt: i.createdAt })),
     duplicateOfCode: inc.duplicateOf ? db.incidents.find((i) => i.id === inc.duplicateOf)?.code : undefined,
@@ -56,6 +57,10 @@ export function publicView(v: IncidentView) {
   const report = { ...v.report };
   delete report.reporterPhone;
   delete report.reporterName;
+  delete report.reporterEmail;
   return { ...v, report, linkedReports: v.linkedReports.length, events: v.events.filter((e) => e.type !== "note") };
 }
 export type PublicIncidentView = ReturnType<typeof publicView>;
+
+/** An org as the public may see it: no owner email, admin notes or AI review. */
+export const publicOrg = ({ ownerEmail: _e, scoreAdjustments: _s, aiReview: _a, statusReason: _r, ...o }: Org) => o;

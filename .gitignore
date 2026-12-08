@@ -44,3 +44,8 @@ next-env.d.ts
 /data
 # copied from node_modules by predev/prebuild
 /public/maplibre-gl-worker.js
+
+!.env.example
+
+# local data store (use Supabase in production)
+data/

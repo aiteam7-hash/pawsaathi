@@ -16,6 +16,10 @@ export type TreatmentStage = (typeof TREATMENT_STAGES)[number];
 export type Answer = "yes" | "no" | "unsure";
 export const EQUIPMENT = ["stretcher", "muzzle", "blanket", "gloves", "catch_pole", "net", "carrier_box", "snake_hook", "snake_bag", "rope", "ladder", "crane_or_hoist", "scissors", "first_aid_kit", "torch"] as const;
 export type Equipment = (typeof EQUIPMENT)[number];
+export const TREATMENT_NEEDS = ["none", "first_aid", "minor", "major", "unknown"] as const;
+export type TreatmentNeed = (typeof TREATMENT_NEEDS)[number];
+export const TEAM_KINDS = ["rescue", "operation", "treatment"] as const;
+export type TeamKind = (typeof TEAM_KINDS)[number];
 
 // What the model must return. Kept flat and enum-heavy so structured output stays strict.
 export const AnalysisOutput = z.object({
@@ -49,11 +53,14 @@ export const AnalysisOutput = z.object({
     teamSize: z.number(),
     approach: z.array(z.string()),
   }),
+  // Routing hints for matching: how much care the animal likely needs and which teams should go. Never treatment advice.
+  treatmentNeed: z.enum(TREATMENT_NEEDS),
+  teamsNeeded: z.array(z.enum(TEAM_KINDS)),
 });
 export type AnalysisOutput = z.infer<typeof AnalysisOutput>;
 
 export type Analysis =
-  | ({ status: "done"; source: "ai" | "demo-rules"; at: string } & AnalysisOutput)
+  | ({ status: "done"; source: "ai" | "demo-rules"; at: string; provider?: "claude" | "gemini" } & AnalysisOutput)
   | { status: "failed"; source: "ai"; at: string; error: string };
 
 export type Report = {
@@ -66,6 +73,7 @@ export type Report = {
   locationSource: "gps" | "manual" | "geocoded"; // geocoded: no GPS, coordinates looked up from address + PIN
   reporterName?: string;
   reporterPhone?: string;
+  reporterEmail?: string; // only stored once verified by an emailed code or a Google sign-in
 };
 
 export type RescueRequest = {
@@ -100,6 +108,7 @@ export type Incident = {
   treatment?: TreatmentUpdate[];
   locationCheck?: LocationCheck;
   duplicateOf?: string;
+  rating?: { stars: number; note?: string; by: string; at: string }; // admin rates the responding org after the case ends
   events: IncidentEvent[];
 };
 
@@ -124,7 +133,64 @@ export type Org = {
   beds: number;
   avgResponseMin: number;
   process: string[]; // how they handle a case, in order
+  // Registration and moderation. Seeded demo orgs are "active" with isDemo set.
+  isDemo?: boolean;
+  status?: OrgStatus; // missing means active (older data)
+  statusReason?: string;
+  suspendedUntil?: string;
+  ownerEmail?: string;
+  photo?: string;
+  registrationNumber?: string;
+  registeredAt?: string;
+  teams?: Record<TeamKind, number>; // people in each team
+  treatmentLevels?: TreatmentLevel[];
+  scoreAdjustments?: { at: string; delta: number; reason: string; by: string }[];
+  aiReview?: { verdict: "looks_genuine" | "unclear" | "suspicious"; notes: string[]; at: string; provider: string };
 };
+export const ORG_STATUSES = ["pending", "active", "suspended", "banned"] as const;
+export type OrgStatus = (typeof ORG_STATUSES)[number];
+export const TREATMENT_LEVELS = ["first_aid", "minor", "major", "surgery"] as const;
+export type TreatmentLevel = (typeof TREATMENT_LEVELS)[number];
+
+/** Login record for an org: its Google email and access code. The code is stored hashed (to check) and sealed with the admin vault key (to reveal). */
+export type OrgAccount = {
+  id: string;
+  email: string;
+  orgId: string;
+  codeHash: string;
+  codeSealed?: string; // RSA-OAEP with the admin vault public key; only the master admin password can open it
+  codeVersion: number;
+  codeIssuedAt: string;
+  failedAttempts?: number;
+  lockedUntil?: string;
+  lastLoginAt?: string;
+};
+
+export type BlacklistEntry = { id: string; name: string; key: string; email?: string; reason: string; orgId?: string; addedAt: string; by: string };
+
+export const LEGAL_STATUSES = ["draft", "ready", "filed", "closed"] as const;
+export const ALLEGATIONS = ["Wrong or harmful treatment", "Negligence during rescue", "Abandoned an accepted rescue", "Cruelty to an animal", "False or misleading information", "Fake organisation / fraud", "Other"] as const;
+export type LegalCase = {
+  id: string;
+  ref: string; // LC-2026-001
+  orgId: string;
+  orgName: string;
+  title: string;
+  authority: string; // who the complaint is addressed to
+  allegations: string[];
+  summary: string;
+  incidentCodes: string[];
+  evidence: { id: string; caption: string; text?: string; image?: string; addedAt: string }[];
+  status: (typeof LEGAL_STATUSES)[number];
+  complainant: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AuditEntry = { id: string; at: string; actor: string; action: string; target?: string; note?: string };
+export type EmailCode = { id: string; email: string; hash: string; expiresAt: string; attempts: number; sentAt: string };
+/** Admin vault: master password hash and an RSA key pair whose private half is encrypted with that password. */
+export type Vault = { id: "vault"; passwordHash: string; publicKey: string; encPrivateKey: string; failedAttempts?: number; lockedUntil?: string; createdAt: string };
 
 // Input validation at the API boundary.
 const MAX_PHOTO_CHARS = 2_000_000; // ~1.5 MB of JPEG as base64
@@ -142,6 +208,8 @@ export const CreateIncidentInput = z.object({
   locationSource: z.enum(["gps", "manual"]).default("manual"),
   reporterName: z.string().trim().max(80).optional(),
   reporterPhone: z.string().trim().max(20).optional(),
+  reporterEmail: z.string().trim().toLowerCase().email().max(120).optional(),
+  emailToken: z.string().max(600).optional(), // proof the email was verified (from /api/verify)
 }).refine((v) => v.description.length > 0 || v.photo, { message: "Add a photo or a description" })
   .refine((v) => (v.lat !== undefined && v.lng !== undefined) || v.locationText.length > 0 || !!v.pincode, { message: "Add a location: allow GPS, or type the address or PIN code" });
 export type CreateIncidentInput = z.infer<typeof CreateIncidentInput>;
@@ -158,6 +226,7 @@ export const Action = z.discriminatedUnion("type", [
   z.object({ type: z.literal("unlink_duplicate"), actor: z.string() }),
   z.object({ type: z.literal("close"), actor: z.string(), reason: z.string().trim().min(3).max(300) }),
   z.object({ type: z.literal("note"), actor: z.string(), text: z.string().trim().min(1).max(500) }),
+  z.object({ type: z.literal("rate_org"), actor: z.string(), stars: z.number().int().min(1).max(5), note: z.string().trim().max(300).optional() }),
   z.object({ type: z.literal("retry_analysis") }),
 ]);
 export type Action = z.infer<typeof Action>;

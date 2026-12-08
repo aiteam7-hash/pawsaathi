@@ -1,10 +1,11 @@
 "use client";
-import { AlertTriangle, Building2, Camera, Check, ClipboardList, LayoutDashboard, MessageCircle, PlusCircle, Sparkles, Stethoscope, Type, type LucideIcon } from "lucide-react";
+import { AlertTriangle, Building2, Camera, Check, ClipboardList, LayoutDashboard, MessageCircle, PlusCircle, ShieldCheck, Sparkles, Stethoscope, Type, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { motion, useInView, useSpring, useTransform } from "motion/react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Analysis, IncidentEvent, Level, Species, Status, TreatmentStage, TreatmentUpdate } from "@/lib/schemas";
 import { LEVEL_LABEL } from "@/lib/triage";
+import { AccountMenu, useMe } from "./account";
 
 export const SPECIES_ICON: Record<Species, string> = { dog: "🐕", cat: "🐈", cattle: "🐄", bird: "🐦", monkey: "🐒", snake: "🐍", other_wildlife: "🦔", other: "🐾", unknown: "❔" };
 export const SPECIES_LABEL: Record<Species, string> = { dog: "Dog", cat: "Cat", cattle: "Cow / cattle", bird: "Bird", monkey: "Monkey", snake: "Snake", other_wildlife: "Wild animal", other: "Other animal", unknown: "Unclear" };
@@ -114,23 +115,28 @@ export function fmtDuration(ms: number) {
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
-const NAV: { href: string; label: string; icon: LucideIcon }[] = [
-  { href: "/dashboard", label: "Command centre", icon: LayoutDashboard },
-  { href: "/portal", label: "Partner portal", icon: Stethoscope },
-  { href: "/partners", label: "Partners", icon: Building2 },
-  { href: "/me", label: "My reports", icon: ClipboardList },
-  { href: "/report", label: "Report an animal", icon: PlusCircle },
+type Role = "admin" | "org" | "user" | "guest";
+const NAV: { href: string; label: string; icon: LucideIcon; roles: Role[] }[] = [
+  { href: "/admin", label: "Admin panel", icon: ShieldCheck, roles: ["admin"] },
+  { href: "/dashboard", label: "Command centre", icon: LayoutDashboard, roles: ["admin"] },
+  { href: "/portal", label: "Partner portal", icon: Stethoscope, roles: ["admin", "org"] },
+  { href: "/partners", label: "Partners", icon: Building2, roles: ["admin", "org", "user", "guest"] },
+  { href: "/me", label: "My reports", icon: ClipboardList, roles: ["user", "guest"] },
+  { href: "/report", label: "Report an animal", icon: PlusCircle, roles: ["admin", "org", "user", "guest"] },
 ];
 
 /** Shared frame for every signed-in style screen: a quiet sidebar, a title bar, then the work. */
 export function AppShell({ active, title, subtitle, actions, children }: { active: string; title: ReactNode; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode }) {
+  const { me } = useMe();
+  const role: Role = me?.role ?? "guest";
+  const nav = NAV.filter((n) => n.roles.includes(role)).map((n) => (n.href === "/portal" && me?.role === "org" ? { ...n, href: `/portal/${me.org!.id}`, label: "My organisation" } : n));
   return (
     <div className="flex min-h-screen flex-1">
       <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-white/5 bg-[#0b1220] px-3 py-5 text-slate-300 lg:flex">
         <Link href="/" className="px-2"><Brand dark /></Link>
         <nav className="mt-8 space-y-0.5" aria-label="Main">
-          {NAV.map((n) => {
-            const on = active === n.href;
+          {nav.map((n) => {
+            const on = active === n.href || (n.href.startsWith("/portal") && active === "/portal");
             return (
               <Link key={n.href} href={n.href} aria-current={on ? "page" : undefined}
                 className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition ${on ? "bg-white/10 font-medium text-white" : "hover:bg-white/5 hover:text-white"}`}>
@@ -139,7 +145,7 @@ export function AppShell({ active, title, subtitle, actions, children }: { activ
             );
           })}
         </nav>
-        <p className="mt-auto px-2 text-[11px] leading-relaxed text-slate-500">Hackathon prototype. Partners and their responses are simulated.</p>
+        <p className="mt-auto px-2 text-[11px] leading-relaxed text-slate-500">Demo partners are marked (demo). AI readings are suggestions, never diagnoses.</p>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-[900] border-b border-slate-200 bg-white/90 backdrop-blur">
@@ -149,10 +155,10 @@ export function AppShell({ active, title, subtitle, actions, children }: { activ
               <h1 className="truncate text-[15px] font-semibold text-slate-900">{title}</h1>
               {subtitle && <p className="truncate text-xs text-slate-500">{subtitle}</p>}
             </div>
-            <div className="ml-auto flex flex-wrap items-center gap-2">{actions}</div>
+            <div className="ml-auto flex flex-wrap items-center gap-2">{actions}<AccountMenu /></div>
           </div>
           <nav className="flex gap-1 overflow-x-auto border-t border-slate-100 px-3 py-1.5 lg:hidden" aria-label="Main">
-            {NAV.map((n) => <Link key={n.href} href={n.href} aria-current={active === n.href ? "page" : undefined} className={`inline-flex min-h-10 shrink-0 items-center rounded-md px-3 text-sm ${active === n.href ? "bg-slate-900 text-white" : "text-slate-600"}`}>{n.label}</Link>)}
+            {nav.map((n) => <Link key={n.href} href={n.href} aria-current={active === n.href ? "page" : undefined} className={`inline-flex min-h-10 shrink-0 items-center rounded-md px-3 text-sm ${active === n.href ? "bg-slate-900 text-white" : "text-slate-600"}`}>{n.label}</Link>)}
           </nav>
         </header>
         <main className="flex-1 p-5">{children}</main>

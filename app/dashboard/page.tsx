@@ -1,4 +1,5 @@
 "use client";
+import { RequireRole } from "../account";
 import { Command } from "cmdk";
 import { Bell, BellOff, Check, Command as CmdIcon, ExternalLink, Keyboard, Map as MapIcon, RotateCcw, Search, Send, X, Zap } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -47,7 +48,7 @@ function dispatchRows(incidents: IncidentView[], now: number) {
   ).sort((a, b) => b.r.sentAt.localeCompare(a.r.sentAt));
 }
 
-export default function Dashboard() {
+function DashboardInner() {
   const { data, error: loadError, reload: load } = usePoll<Data>("/api/incidents", 6_000);
   const [selectedId, setSelectedId] = useState<string>();
   const [view, setView] = useState<View>("queue");
@@ -664,4 +665,8 @@ function CaseHistory({ inc, now, busy, act }: { inc: IncidentView; now: number; 
       </section>
     </div>
   );
+}
+
+export default function Dashboard() {
+  return <RequireRole roles={["admin"]} as="user"><DashboardInner /></RequireRole>;
 }
