@@ -7,6 +7,8 @@ import nodemailer from "nodemailer";
 export const APP_NAME = "PawSaathi";
 export const mailConfigured = () => !!(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
 
+const clean = (v?: string) => (v ?? "").trim().replace(/^["']|["']$/g, "").trim();
+
 let transport: ReturnType<typeof nodemailer.createTransport> | null = null;
 
 export async function sendMail(to: string, subject: string, lines: string[], cta?: { label: string; url: string }): Promise<{ sent: boolean; error?: string }> {
@@ -16,10 +18,11 @@ export async function sendMail(to: string, subject: string, lines: string[], cta
     return { sent: false, error: "Email is not configured on the server" };
   }
   transport ??= nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
+    host: clean(process.env.SMTP_HOST),
     port: Number(process.env.SMTP_PORT) || 465,
     secure: (Number(process.env.SMTP_PORT) || 465) === 465,
-    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+    // Gmail shows app passwords as "abcd efgh ijkl mnop"; spaces or quotes pasted into Vercel break the login.
+    auth: { user: clean(process.env.SMTP_USER), pass: clean(process.env.SMTP_PASS).replace(/\s+/g, "") },
   });
   const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
   const html = `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:auto;padding:24px;color:#0f172a">
@@ -28,7 +31,7 @@ ${lines.map((l) => (l ? `<p style="margin:0 0 10px;line-height:1.5">${esc(l).rep
 ${cta ? `<p style="margin:20px 0"><a href="${esc(cta.url)}" style="background:#0f766e;color:#fff;padding:12px 18px;border-radius:10px;text-decoration:none;font-weight:600">${esc(cta.label)}</a></p>` : ""}
 <p style="margin-top:24px;font-size:12px;color:#64748b">${APP_NAME}: AI-assisted animal rescue coordination.</p></div>`;
   try {
-    await transport.sendMail({ from: process.env.MAIL_FROM || `${APP_NAME} <${process.env.SMTP_USER}>`, to, subject, text: text.replace(/\*\*/g, ""), html });
+    await transport.sendMail({ from: clean(process.env.MAIL_FROM) || `${APP_NAME} <${clean(process.env.SMTP_USER)}>`, to, subject, text: text.replace(/\*\*/g, ""), html });
     return { sent: true };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
