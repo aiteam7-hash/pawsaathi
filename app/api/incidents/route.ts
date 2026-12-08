@@ -1,7 +1,9 @@
+import { after } from "next/server";
 import { analyseReport } from "@/lib/ai";
+import { findSameAnimal } from "@/lib/pawprint";
 import { canActForOrg, getMe, getSession } from "@/lib/auth";
 import { verifyLocation } from "@/lib/location";
-import { appUrl, sendMail } from "@/lib/mail";
+import { appUrl, sendLocalizedMail } from "@/lib/mail";
 import { CreateIncidentInput } from "@/lib/schemas";
 import { orgScore } from "@/lib/scoring";
 import { verifyToken } from "@/lib/security";
@@ -29,6 +31,8 @@ export async function GET(req: Request) {
   const scores = Object.fromEntries(orgs.map((o) => [o.id, orgScore(o, db.incidents, now)]));
   return Response.json({ incidents, orgs, scores, viewer: me.role, now });
 }
+
+export const maxDuration = 60;
 
 export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
@@ -72,13 +76,35 @@ export async function POST(req: Request) {
   // 3. Confirmation email with the case ID (never blocks or fails the report).
   if (inc.report.reporterEmail) {
     const a = analysis.status === "done" ? analysis : null;
-    await sendMail(inc.report.reporterEmail, `Your rescue report ${inc.code} was received`, [
+    await sendLocalizedMail(inc.report.reporterEmail, `Your rescue report ${inc.code} was received`, [
       "Thank you for helping an animal in need.",
       `Your case ID is **${inc.code}**`,
       a ? `What we understood: ${a.summary}` : "",
       result.dispatchedTo ? `We have alerted ${result.dispatchedTo}. The tracking page shows when they confirm.` : "Our coordinators are finding the right rescue team now.",
       "Keep a safe distance from the animal and stay nearby if you can.",
-    ], { label: "Track your case", url: `${appUrl(req)}/track/${inc.code}` }).catch(() => undefined);
+    ], { label: "Track your case", url: `${appUrl(req)}/track/${inc.code}` }, a?.language).catch(() => undefined);
+  }
+  // 4. PawPrint ID after the response: is this an animal we've seen before? (photo comparison, never blocks the reporter)
+  if (inc.report.photo && analysis.status === "done") {
+    after(async () => {
+      try {
+        const db = await readDb();
+        const me = db.incidents.find((i) => i.id === inc.id);
+        if (!me) return;
+        const m = await findSameAnimal(me, db.incidents);
+        if (!m) return;
+        await updateDb((d) => {
+          const a = d.incidents.find((i) => i.id === inc.id), b = d.incidents.find((i) => i.id === m.matchId);
+          if (!a || !b) return;
+          b.animalId ??= b.id;
+          a.animalId = m.animalId;
+          a.animalMatch = m.info;
+          a.events.push({ at: m.info.at, actor: "PawPrint AI", type: "animal_matched", note: `Looks like the same animal as ${m.info.code} (${Math.round(m.info.confidence * 100)}%): ${m.info.reasons.join("; ")}` });
+        });
+      } catch (e) {
+        console.error("[pawprint]", e instanceof Error ? e.message : e);
+      }
+    });
   }
   return Response.json({ incident: publicView(result.view), dispatchedTo: result.dispatchedTo }, { status: 201 });
 }

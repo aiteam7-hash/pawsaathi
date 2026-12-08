@@ -43,3 +43,15 @@ ${cta ? `<p style="margin:20px 0"><a href="${esc(cta.url)}" style="background:#0
 
 /** Absolute app URL for links in emails. */
 export const appUrl = (req?: Request) => process.env.APP_URL?.replace(/\/$/, "") || (req ? new URL(req.url).origin : "http://localhost:3000");
+
+/**
+ * Same as sendMail, but in the reporter's language (Sarvam / AI translation), with the English original underneath.
+ * lang: an ISO or Sarvam code from the AI analysis ("hi", "kn-IN"...). English or unknown sends English only.
+ */
+export async function sendLocalizedMail(to: string, subject: string, lines: string[], cta: { label: string; url: string } | undefined, lang?: string | null) {
+  const { localizeLines } = await import("./localize");
+  const loc = await localizeLines([subject, ...lines], lang).catch(() => null);
+  if (!loc || loc.language === "en-IN") return sendMail(to, subject, lines, cta);
+  const [locSubject, ...locLines] = loc.lines;
+  return sendMail(to, `${locSubject} / ${subject}`, [...locLines, "", "— English —", ...lines], cta);
+}

@@ -559,7 +559,10 @@ function Detail({ inc, data, reload, onSelect }: { inc: IncidentView; data: Data
                 <div key={d.id} className="rounded-lg border border-violet-200 bg-violet-50 p-3 text-sm">
                   <p>Possible duplicate: <button className="font-semibold underline" onClick={() => onSelect(d.id)}>{d.code}</button>. {other?.report.description}</p>
                   <ul className="mt-1 flex flex-wrap gap-1.5">{d.reasons.map((x) => <li key={x} className="rounded bg-white px-1.5 text-xs text-violet-900">{x}</li>)}</ul>
-                  <button className={`${btn.secondary} mt-2`} disabled={busy} onClick={() => act(child, { type: "link_duplicate", actor: COORDINATOR, canonicalId: parent }, "Reports linked as the same animal")}>Yes, same animal: link the reports</button>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button className={btn.secondary} disabled={busy} onClick={() => act(child, { type: "link_duplicate", actor: COORDINATOR, canonicalId: parent }, "Reports linked as the same animal")}>Yes, same animal: link the reports</button>
+                    <AiPhotoCompare a={inc.id} b={d.id} />
+                  </div>
                 </div>
               );
             })}
@@ -669,4 +672,27 @@ function CaseHistory({ inc, now, busy, act }: { inc: IncidentView; now: number; 
 
 export default function Dashboard() {
   return <RequireRole roles={["admin"]} as="user"><DashboardInner /></RequireRole>;
+}
+
+/** Asks the AI whether two reports' photos show the same individual animal. Advisory only. */
+function AiPhotoCompare({ a, b }: { a: string; b: string }) {
+  const [state, setState] = useState<{ busy?: boolean; verdict?: string; confidence?: number; reasons?: string[]; error?: string }>({});
+  if (state.verdict) {
+    const tone = state.verdict === "same" ? "bg-emerald-100 text-emerald-900" : state.verdict === "different" ? "bg-slate-200 text-slate-800" : "bg-amber-100 text-amber-900";
+    return (
+      <div className={`w-full rounded-lg px-3 py-2 text-xs ${tone}`}>
+        <p className="font-semibold">AI photo check: {state.verdict === "same" ? "looks like the same animal" : state.verdict === "different" ? "looks like a different animal" : "can't tell from the photos"}{state.confidence ? ` (${Math.round(state.confidence * 100)}%)` : ""}</p>
+        <ul className="mt-0.5 list-disc pl-4">{state.reasons?.map((r) => <li key={r}>{r}</li>)}</ul>
+      </div>
+    );
+  }
+  return (
+    <button className={btn.secondary} disabled={state.busy} onClick={async () => {
+      setState({ busy: true });
+      const r = await fetch("/api/ai/compare", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ a, b }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { toast.error(d.error ?? "Comparison failed"); setState({}); return; }
+      setState(d);
+    }}>{state.busy ? "Comparing photos…" : "✨ Compare photos with AI"}</button>
+  );
 }

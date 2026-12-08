@@ -60,7 +60,7 @@ export const AnalysisOutput = z.object({
 export type AnalysisOutput = z.infer<typeof AnalysisOutput>;
 
 export type Analysis =
-  | ({ status: "done"; source: "ai" | "demo-rules"; at: string; provider?: "claude" | "gemini" } & AnalysisOutput)
+  | ({ status: "done"; source: "ai" | "demo-rules"; at: string; provider?: "claude" | "gemini"; usage?: { ms: number; costUsd: number; inputTokens: number; outputTokens: number } } & AnalysisOutput)
   | { status: "failed"; source: "ai"; at: string; error: string };
 
 export type Report = {
@@ -109,6 +109,9 @@ export type Incident = {
   locationCheck?: LocationCheck;
   duplicateOf?: string;
   rating?: { stars: number; note?: string; by: string; at: string }; // admin rates the responding org after the case ends
+  // PawPrint ID: the same individual animal across reports, matched by AI from photos (a suggestion, shown with its evidence)
+  animalId?: string;
+  animalMatch?: { code: string; confidence: number; reasons: string[]; at: string; provider: string };
   events: IncidentEvent[];
 };
 
@@ -145,7 +148,12 @@ export type Org = {
   teams?: Record<TeamKind, number>; // people in each team
   treatmentLevels?: TreatmentLevel[];
   scoreAdjustments?: { at: string; delta: number; reason: string; by: string }[];
-  aiReview?: { verdict: "looks_genuine" | "unclear" | "suspicious"; notes: string[]; at: string; provider: string };
+  certificate?: string; // photo of the registration document
+  aiReview?: {
+    verdict: "looks_genuine" | "unclear" | "suspicious"; notes: string[]; at: string; provider: string;
+    document?: { present: boolean; kind: string; nameOnDocument: string | null; registrationNumber: string | null; issuedBy: string | null; date: string | null };
+    checks?: { label: string; result: "pass" | "fail" | "unclear" }[];
+  };
 };
 export const ORG_STATUSES = ["pending", "active", "suspended", "banned"] as const;
 export type OrgStatus = (typeof ORG_STATUSES)[number];
@@ -230,3 +238,17 @@ export const Action = z.discriminatedUnion("type", [
   z.object({ type: z.literal("retry_analysis") }),
 ]);
 export type Action = z.infer<typeof Action>;
+
+// ---- AI features that keep state (stored in the `settings` table, one row each)
+export type EvalCaseResult = { id: string; lang: string; text: string; expected: { species: string; need: string; urgent: boolean }; got?: { species: string; need: string; urgent: boolean }; ok: { species: boolean; need: boolean; urgent: boolean }; ms: number; costUsd: number; error?: string };
+export type EvalRun = { id: string; at: string; by: string; provider: "claude" | "gemini" | "rules"; model: string; total: number; accuracy: { species: number; need: number; urgent: number; overall: number }; avgMs: number; costUsd: number; injectionResisted: number; injectionTotal: number; cases: EvalCaseResult[] };
+export type AgentProposal = {
+  id: string; at: string; kind: string; title: string; reason: string; risk: "low" | "high"; caseCode?: string; orgId?: string;
+  apply?: { incidentId?: string; body: Record<string, unknown>; target: "incident" | "admin" };
+  status: "pending" | "approved" | "rejected" | "auto_applied" | "failed"; decidedBy?: string; decidedAt?: string; result?: string;
+};
+export type AppState =
+  | { id: "evals"; runs: EvalRun[] }
+  | { id: "agent"; autoMode: boolean; lastRun?: string; lastBriefing?: string; proposals: AgentProposal[] }
+  | { id: "insights"; at: string; narrative: string; recommendations: string[]; provider: string };
+export type Setting = Vault | AppState;

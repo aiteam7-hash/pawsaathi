@@ -1,6 +1,6 @@
 import { analyseReport } from "@/lib/ai";
 import { canActForOrg, getMe } from "@/lib/auth";
-import { appUrl, sendMail } from "@/lib/mail";
+import { appUrl, sendLocalizedMail } from "@/lib/mail";
 import { Action } from "@/lib/schemas";
 import { readDb, updateDb } from "@/lib/store";
 import { autoDispatch, incidentView, publicView } from "@/lib/view";
@@ -50,9 +50,10 @@ export async function POST(req: Request, ctx: RouteContext<"/api/incidents/[id]/
     const to = existing.report.reporterEmail;
     if (to && view.status !== before && ["accepted", "resolved"].includes(view.status)) {
       const team = view.assignedOrg?.name ?? "A rescue team";
-      await sendMail(to, `Update on ${view.code}: ${view.status === "accepted" ? "help is confirmed" : "case resolved"}`, [
+      const lang = existing.analysis?.status === "done" ? existing.analysis.language : undefined;
+      await sendLocalizedMail(to, `Update on ${view.code}: ${view.status === "accepted" ? "help is confirmed" : "case resolved"}`, [
         view.status === "accepted" ? `${team} has confirmed it will respond to case **${view.code}**.` : `Case **${view.code}** is resolved. Thank you for reporting it.`,
-      ], { label: "Open the case", url: `${appUrl(req)}/track/${view.code}` }).catch(() => undefined);
+      ], { label: "Open the case", url: `${appUrl(req)}/track/${view.code}` }, lang).catch(() => undefined);
     }
     return Response.json({ incident: isAdmin || me?.role === "org" ? view : publicView(view) });
   } catch (e) {

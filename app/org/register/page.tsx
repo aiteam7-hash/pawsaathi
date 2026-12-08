@@ -54,6 +54,7 @@ export default function RegisterOrg() {
     teams: { rescue: 2, operation: 0, treatment: 0 }, beds: 0, vetsOnDuty: 0, capacity: 3,
   });
   const [photo, setPhoto] = useState<string>();
+  const [certificate, setCertificate] = useState<string>();
   const [point, setPoint] = useState<{ lat: number; lng: number }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -77,7 +78,7 @@ export default function RegisterOrg() {
     if (!f.species.length) return setError("Pick the animals you handle.");
     setBusy(true);
     try {
-      const r = await fetch("/api/org/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...f, photo, ...point, registrationNumber: f.registrationNumber || undefined }) });
+      const r = await fetch("/api/org/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...f, photo, certificate, ...point, registrationNumber: f.registrationNumber || undefined }) });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error ?? "Registration failed");
       setDone({ emailed: d.emailed, code: d.code });
@@ -135,6 +136,15 @@ export default function RegisterOrg() {
                 </label>
                 <label className="block text-sm font-medium text-slate-800">Registration no. <span className="font-normal text-slate-500">(optional)</span><input className={input} value={f.registrationNumber} onChange={(e) => set("registrationNumber", e.target.value)} maxLength={60} placeholder="Trust / AWBI / clinic licence" /></label>
               </div>
+              <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3 text-sm hover:border-teal-600">
+                {certificate
+                  // eslint-disable-next-line @next/next/no-img-element
+                  ? <img src={certificate} alt="Registration document" className="h-12 w-12 rounded-lg object-cover" />
+                  : <span className="grid h-12 w-12 place-items-center rounded-lg bg-white text-teal-700 ring-1 ring-slate-200"><ShieldCheck className="h-5 w-5" /></span>}
+                <span className="min-w-0 flex-1"><span className="block font-medium text-slate-900">{certificate ? "Registration document added" : "Photo of your registration document"} <span className="font-normal text-slate-500">(recommended)</span></span>
+                  <span className="block text-xs text-slate-500">Trust deed, NGO / society certificate, AWBI letter or clinic licence. Our AI verification agent reads it, so you&apos;re approved faster.</span></span>
+                <input type="file" accept="image/*" className="sr-only" aria-label="Registration document photo" onChange={async (e) => { const file = e.target.files?.[0]; if (file) setCertificate(await resizePhoto(file, 1400, 0.8).catch(() => undefined)); }} />
+              </label>
               <label className="block text-sm font-medium text-slate-800">What you do<textarea required className={`${input} min-h-20`} value={f.about} onChange={(e) => set("about", e.target.value)} maxLength={600} placeholder="Street-animal rescue with one ambulance covering east Bengaluru since 2018…" /></label>
             </div>
           </div>

@@ -1,7 +1,7 @@
 "use client";
 import "lenis/dist/lenis.css";
 import Lenis from "lenis";
-import { Camera } from "lucide-react";
+import { Camera, Mic } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -62,6 +62,9 @@ export default function Home() {
             <motion.div {...rise(2)} className="mt-9 flex flex-col gap-3 sm:flex-row sm:items-center">
               <Link href="/report" className="inline-flex items-center justify-center gap-2 rounded-full bg-teal-500 px-7 py-4 text-lg font-semibold text-[#03201d] transition hover:bg-teal-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-300">
                 <Camera className="h-5 w-5" /> Report an animal
+              </Link>
+              <Link href="/voice" className="inline-flex items-center justify-center gap-2 rounded-full border border-white/20 bg-white/5 px-6 py-4 text-lg font-semibold text-white backdrop-blur transition hover:bg-white/15">
+                <Mic className="h-5 w-5" /> Speak in your language
               </Link>
               <form className="flex" onSubmit={(e) => { e.preventDefault(); if (code.trim()) router.push(`/track/${encodeURIComponent(code.trim().toUpperCase())}`); }}>
                 <label htmlFor="track-code" className="sr-only">Case code</label>
@@ -169,7 +172,7 @@ export default function Home() {
             <p className="mt-3 text-xs leading-relaxed">Partners marked (demo) are simulated. AI readings are suggestions, never veterinary diagnoses.</p>
           </div>
           <nav className="grid grid-cols-2 gap-x-10 gap-y-2 text-sm" aria-label="Footer">
-            {[{ href: "/report", label: "Report an animal" }, ...NAV].map((n) => <Link key={n.href} href={n.href} className="hover:text-white">{n.label}</Link>)}
+            {[{ href: "/report", label: "Report an animal" }, { href: "/voice", label: "Voice rescue line" }, ...NAV, { href: "/evals", label: "AI scoreboard" }, { href: "/responsible-ai", label: "Responsible AI" }].map((n) => <Link key={n.href} href={n.href} className="hover:text-white">{n.label}</Link>)}
           </nav>
         </div>
       </footer>

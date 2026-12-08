@@ -1,5 +1,7 @@
 "use client";
-import { AlertTriangle, ArrowLeft, Check, CircleHelp, Copy, Lightbulb, Loader2, MapPin, Phone, Send, ShieldAlert, Star, Stethoscope } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Check, CircleHelp, Copy, Lightbulb, Loader2, MapPin, Phone, Send, ShieldAlert, Star, Stethoscope, Volume2 } from "lucide-react";
+import { LANGUAGES } from "@/lib/languages";
+import { speak } from "../../voice";
 import { motion } from "motion/react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -98,7 +100,15 @@ export default function TrackPage({ params }: PageProps<"/track/[code]">) {
                 </p>
               )}
               {inc.duplicateOfCode && <p className="mt-1 text-sm text-slate-200">Rescuers linked this report to case <Link className="text-teal-200 underline" href={`/track/${inc.duplicateOfCode}`}>{inc.duplicateOfCode}</Link> (same animal).</p>}
+              {inc.animalMatch && (
+                <p className="mt-2 rounded-xl bg-white/10 px-3 py-2 text-sm text-slate-100">
+                  🐾 <b>PawPrint ID:</b> this looks like the same animal as case <Link className="text-teal-200 underline" href={`/track/${inc.animalMatch.code}`}>{inc.animalMatch.code}</Link> ({Math.round(inc.animalMatch.confidence * 100)}% match).{" "}
+                  <Link className="text-teal-200 underline" href={`/animals/${inc.animalId}`}>See its history</Link>
+                </p>
+              )}
               {inc.status !== "closed" && inc.status !== "cannot_locate" && <div className="mt-4 rounded-2xl bg-white p-3 text-slate-900"><StatusStepper status={inc.status} /></div>}
+              <ListenButton text={`Case ${inc.code}. ${STATUS_TEXT[inc.status].long}${inc.assignedOrg ? ` ${inc.assignedOrg.name} is responding.` : ""}${inc.eta && !inc.eta.arrived ? ` They should arrive in about ${inc.eta.minutes} minutes.` : ""}`}
+                language={inc.analysis?.status === "done" ? inc.analysis.language : "en"} />
             </div>
           </motion.section>
 
@@ -266,5 +276,25 @@ function LocationCard({ inc }: { inc: PublicIncidentView }) {
       {r.locationSource === "geocoded" && <p className="mt-1 text-xs text-slate-500">Located from the address and PIN (no GPS).</p>}
       {c && <p className={`mt-2 flex gap-1.5 text-sm ${tone}`}><Icon className="mt-0.5 h-4 w-4 shrink-0" />{c.detail}</p>}
     </Card>
+  );
+}
+
+/** Reads the status aloud in the reporter's language (Sarvam voices), with a language picker. */
+function ListenButton({ text, language }: { text: string; language: string }) {
+  const [lang, setLang] = useState<string>(() => LANGUAGES.find((l) => l.iso === language.split("-")[0])?.code ?? "en-IN");
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="mt-3 flex items-center gap-2">
+      <button type="button" disabled={busy} onClick={async () => {
+        setBusy(true);
+        try { await speak(text, lang, { translate: lang !== "en-IN" }); } catch { toast.error("Couldn't play the voice update"); } finally { setBusy(false); }
+      }} className="inline-flex min-h-10 items-center gap-2 rounded-full bg-white/10 px-4 text-sm font-medium text-white transition hover:bg-white/20 disabled:opacity-60">
+        {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Volume2 className="h-4 w-4" />} {busy ? "Speaking…" : "Listen"}
+      </button>
+      <label className="sr-only" htmlFor="listen-lang">Language</label>
+      <select id="listen-lang" value={lang} onChange={(e) => setLang(e.target.value)} className="min-h-10 rounded-full border border-white/15 bg-transparent px-3 text-sm text-white [&>option]:text-slate-900">
+        {LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
+      </select>
+    </div>
   );
 }

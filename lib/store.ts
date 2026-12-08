@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import type { AuditEntry, BlacklistEntry, EmailCode, Incident, LegalCase, Org, OrgAccount, Vault } from "./schemas";
+import type { AppState, AuditEntry, BlacklistEntry, EmailCode, Incident, LegalCase, Org, OrgAccount, Setting, Vault } from "./schemas";
 import { buildSeed } from "./seed";
 
 /**
@@ -18,7 +18,7 @@ export type DB = {
   legalCases: LegalCase[];
   audit: AuditEntry[];
   emailCodes: EmailCode[];
-  settings: Vault[];
+  settings: Setting[];
 };
 type Key = keyof DB;
 type Row = { id: string };
@@ -46,6 +46,14 @@ function prune(db: DB) {
   const now = Date.now();
   db.emailCodes = db.emailCodes.filter((c) => Date.parse(c.expiresAt) > now - 3_600_000);
   if (db.audit.length > AUDIT_KEEP) db.audit = db.audit.sort((a, b) => b.at.localeCompare(a.at)).slice(0, AUDIT_KEEP);
+}
+
+export const vaultOf = (db: DB) => db.settings.find((s): s is Vault => s.id === "vault");
+export function stateOf<K extends AppState["id"]>(db: DB, id: K) {
+  return db.settings.find((s): s is Extract<AppState, { id: K }> => s.id === id);
+}
+export function putState(db: DB, state: AppState) {
+  db.settings = [...db.settings.filter((s) => s.id !== state.id), state];
 }
 
 export function audit(db: DB, actor: string, action: string, target?: string, note?: string) {
@@ -103,6 +111,8 @@ async function offloadPhotos(db: DB) {
   await Promise.all([
     ...db.incidents.filter((i) => i.report.photo?.startsWith("data:")).map(async (i) => { i.report.photo = await upload(`incidents/${i.id}`, i.report.photo!); }),
     ...db.orgs.filter((o) => o.photo?.startsWith("data:")).map(async (o) => { o.photo = await upload(`orgs/${o.id}`, o.photo!); }),
+    ...db.orgs.filter((o) => o.certificate?.startsWith("data:")).map(async (o) => { o.certificate = await upload(`orgs/${o.id}-certificate`, o.certificate!); }),
+    ...db.legalCases.flatMap((l) => l.evidence.filter((e) => e.image?.startsWith("data:")).map(async (e) => { e.image = await upload(`evidence/${l.id}-${e.id}`, e.image!); })),
   ]);
 }
 

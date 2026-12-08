@@ -1,5 +1,6 @@
 "use client";
-import { AlertTriangle, Ban, Check, CheckCircle2, ChevronDown, Copy, Download, Eye, EyeOff, FileText, Gavel, History, KeyRound, Loader2, Lock, Pause, Play, Plus, RefreshCw, Search, Settings, ShieldAlert, ShieldCheck, Sparkles, Trash2, TrendingDown, Users, X } from "lucide-react";
+import { AlertTriangle, Ban, Bot, Check, CheckCircle2, ChevronDown, Copy, Download, Eye, EyeOff, FileText, Gavel, History, KeyRound, Loader2, Lock, MapPinned, Pause, Play, Plus, RefreshCw, Search, Settings, ShieldAlert, ShieldCheck, Sparkles, Trash2, TrendingDown, Users, X } from "lucide-react";
+import { AgentTab, InsightsTab } from "./AiTabs";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -21,7 +22,7 @@ type Data = {
   vault: { setUp: boolean; locked: boolean };
   system: { supabase: boolean; google: boolean; devLogin: boolean; mail: boolean; ai: { claude: boolean; gemini: boolean; claudeModel: string; geminiModel: string } };
 };
-type Tab = "orgs" | "blacklist" | "legal" | "audit" | "settings";
+type Tab = "agent" | "orgs" | "blacklist" | "legal" | "insights" | "audit" | "settings";
 
 async function adminPost(body: object) {
   const r = await fetch("/api/admin", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -77,9 +78,11 @@ export default function AdminPage() {
   const pending = data.orgs.filter((o) => o.effectiveStatus === "pending").length;
   const atRisk = data.orgs.filter((o) => o.score.tier === "at_risk" && o.effectiveStatus === "active").length;
   const tabs: { id: Tab; label: string; icon: typeof Users; count?: number }[] = [
+    { id: "agent", label: "AI dispatcher", icon: Bot },
     { id: "orgs", label: "Organisations", icon: Users, count: data.orgs.length },
     { id: "blacklist", label: "Blacklist", icon: Ban, count: data.blacklist.length },
     { id: "legal", label: "Legal cases", icon: Gavel, count: data.legalCases.length },
+    { id: "insights", label: "Hotspots & reports", icon: MapPinned },
     { id: "audit", label: "Activity log", icon: History },
     { id: "settings", label: "Settings", icon: Settings },
   ];
@@ -115,6 +118,8 @@ export default function AdminPage() {
         {tab === "orgs" && <OrgsTab data={data} reload={reload} onFileCase={() => setTab("legal")} />}
         {tab === "blacklist" && <BlacklistTab data={data} reload={reload} />}
         {tab === "legal" && <LegalTab data={data} reload={reload} adminName={me?.name ?? ""} />}
+        {tab === "agent" && <AgentTab />}
+        {tab === "insights" && <InsightsTab />}
         {tab === "audit" && <AuditTab data={data} />}
         {tab === "settings" && <SettingsTab data={data} reload={reload} />}
       </div>
@@ -194,12 +199,7 @@ function OrgsTab({ data, reload, onFileCase }: { data: Data; reload: () => void;
                       <button type="button" className={btn.secondary} onClick={onFileCase}><Gavel className="h-4 w-4" /> File a case</button>
                     </div>
                     {o.statusReason && <p className="rounded-lg bg-white p-3 text-slate-700 ring-1 ring-slate-200"><strong>Reason:</strong> {o.statusReason}</p>}
-                    {o.aiReview && (
-                      <div className="rounded-lg bg-white p-3 ring-1 ring-slate-200">
-                        <p className="flex items-center gap-1.5 font-medium text-slate-900"><Sparkles className="h-4 w-4 text-violet-600" /> AI registration check: {o.aiReview.verdict.replace("_", " ")} <span className="text-xs font-normal text-slate-500">({o.aiReview.provider}, a suggestion only)</span></p>
-                        <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-slate-600">{o.aiReview.notes.map((n) => <li key={n}>{n}</li>)}</ul>
-                      </div>
-                    )}
+                    <AiVerification org={o} onDone={reload} />
                     <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg bg-white p-3 ring-1 ring-slate-200">
                       <div><dt className="text-xs text-slate-500">Login email</dt><dd className="truncate">{o.account?.email ?? o.ownerEmail ?? "None (demo)"}</dd></div>
                       <div><dt className="text-xs text-slate-500">Phone</dt><dd>{o.phone}</dd></div>
@@ -228,6 +228,47 @@ function OrgsTab({ data, reload, onFileCase }: { data: Data; reload: () => void;
       {modal?.kind === "reveal" && <RevealModal org={modal.org} vault={data.vault} onClose={() => setModal(undefined)} />}
       {modal && modal.kind !== "reveal" && <OrgActionModal kind={modal.kind} org={modal.org} onClose={() => setModal(undefined)} onDone={reload} />}
     </>
+  );
+}
+
+/** The AI verification agent's findings: document read, checks, verdict. Advisory only. */
+function AiVerification({ org, onDone }: { org: AdminOrg; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const r = org.aiReview;
+  const icon = { pass: "✅", fail: "❌", unclear: "❔" } as const;
+  return (
+    <div className="rounded-lg bg-white p-3 ring-1 ring-slate-200">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="flex items-center gap-1.5 font-medium text-slate-900"><Sparkles className="h-4 w-4 text-violet-600" /> AI verification agent{r && <>: <span className={r.verdict === "suspicious" ? "text-red-700" : r.verdict === "looks_genuine" ? "text-emerald-700" : "text-amber-700"}>{r.verdict.replace("_", " ")}</span></>}</p>
+        {!org.isDemo && <button type="button" className="text-xs font-medium text-violet-700 underline disabled:opacity-50" disabled={busy} onClick={async () => {
+          setBusy(true);
+          try { await adminPost({ type: "org_reverify", orgId: org.id }); toast.success("Verification re-run"); onDone(); } catch (e) { toast.error((e as Error).message); } finally { setBusy(false); }
+        }}>{busy ? "Checking…" : r ? "Re-run" : "Run verification"}</button>}
+      </div>
+      {!r ? <p className="mt-1 text-slate-500">Not run yet.</p> : (
+        <>
+          {r.document && (
+            <div className="mt-2 flex gap-3 rounded-md bg-slate-50 p-2">
+              {org.certificate && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <a href={org.certificate} target="_blank" rel="noreferrer"><img src={org.certificate} alt="Registration document" className="h-16 w-16 rounded object-cover ring-1 ring-slate-200" /></a>
+              )}
+              <dl className="grid flex-1 grid-cols-2 gap-x-3 text-xs">
+                <dt className="text-slate-500">Document</dt><dd>{r.document.present ? r.document.kind : "None uploaded"}</dd>
+                {r.document.present && <>
+                  <dt className="text-slate-500">Name on it</dt><dd>{r.document.nameOnDocument ?? "-"}</dd>
+                  <dt className="text-slate-500">Reg. number</dt><dd>{r.document.registrationNumber ?? "-"}</dd>
+                  <dt className="text-slate-500">Issued by</dt><dd>{r.document.issuedBy ?? "-"}{r.document.date ? `, ${r.document.date}` : ""}</dd>
+                </>}
+              </dl>
+            </div>
+          )}
+          {r.checks && <ul className="mt-2 space-y-0.5 text-slate-700">{r.checks.map((c) => <li key={c.label}>{icon[c.result]} {c.label}</li>)}</ul>}
+          <ul className="mt-2 list-disc space-y-0.5 pl-5 text-slate-600">{r.notes.map((n) => <li key={n}>{n}</li>)}</ul>
+          <p className="mt-1 text-[11px] text-slate-400">{r.provider} · {timeAgo(r.at)} · a suggestion; you decide</p>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -410,6 +451,7 @@ function LegalTab({ data, reload, adminName }: { data: Data; reload: () => void;
   const [draft, setDraft] = useState<Draft>();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState({ caption: "", text: "" });
+  const [drafting, setDrafting] = useState(false);
   const orgCases = useMemo(() => (draft ? data.incidents.filter((i) => i.assignedOrgId === draft.orgId || i.requestedOrgIds.includes(draft.orgId)) : []), [draft, data.incidents]);
   const STATUS_TONE: Record<LegalCase["status"], string> = { draft: "bg-slate-100 text-slate-700", ready: "bg-sky-100 text-sky-900", filed: "bg-violet-100 text-violet-900", closed: "bg-emerald-100 text-emerald-900" };
 
@@ -445,6 +487,20 @@ function LegalTab({ data, reload, adminName }: { data: Data; reload: () => void;
               ))}
             </div>
           </fieldset>
+          <div className="flex justify-end -mb-2">
+            <button type="button" className="inline-flex items-center gap-1.5 rounded-lg bg-violet-50 px-3 py-1.5 text-xs font-medium text-violet-800 hover:bg-violet-100 disabled:opacity-50" disabled={drafting}
+              onClick={async () => {
+                setDrafting(true);
+                try {
+                  const d = await adminPost({ type: "legal_draft", orgId: draft.orgId, incidentCodes: draft.incidentCodes, allegations: draft.allegations, notes: draft.summary });
+                  setDraft({ ...draft, title: draft.title || d.title, summary: d.summary });
+                  if (d.missing?.length) toast.info(`Still to attach: ${d.missing.join("; ")}`, { duration: 9000 });
+                  else toast.success("Draft written. Check every fact before exporting.");
+                } catch (e) { toast.error((e as Error).message); } finally { setDrafting(false); }
+              }}>
+              {drafting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />} {drafting ? "Drafting from case records…" : "Draft statement with AI"}
+            </button>
+          </div>
           <label className="block font-medium text-slate-800">Statement of facts<textarea value={draft.summary} onChange={(e) => set("summary", e.target.value)} className={`${field} min-h-40`} placeholder="On 3 December 2026 at about 10:40, the organisation accepted rescue request PS-1234 for a dog hit by a vehicle…" /></label>
           <fieldset>
             <legend className="font-medium text-slate-800">Related rescue cases ({orgCases.length} involve this organisation)</legend>

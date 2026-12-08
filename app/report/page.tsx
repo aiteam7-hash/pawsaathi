@@ -106,6 +106,9 @@ export default function ReportPage() {
       </div>
       <h1 className="mt-3 text-2xl font-semibold tracking-tight text-slate-900">Report an animal</h1>
       <p className="mt-1 text-sm text-slate-600">A photo and one line is enough. Keep a safe distance.</p>
+      <Link href="/voice" className="mt-3 flex items-center gap-3 rounded-2xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-900 transition hover:bg-teal-100">
+        <Mic className="h-5 w-5 shrink-0" /><span><b>Prefer to talk?</b> Speak in Hindi, Kannada, Tamil or 8 more languages. Our AI voice line files it for you.</span>
+      </Link>
 
       {/* Photo */}
       <label className="group relative mt-5 flex aspect-[4/3] cursor-pointer items-center justify-center overflow-hidden rounded-3xl bg-slate-900 text-center focus-within:ring-4 focus-within:ring-teal-500/40">

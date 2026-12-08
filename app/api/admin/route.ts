@@ -3,10 +3,12 @@ import { getMe } from "@/lib/auth";
 import { authConfig } from "@/lib/authConfig";
 import { aiStatus } from "@/lib/llm";
 import { appUrl, mailConfigured, sendMail } from "@/lib/mail";
+import { draftComplaint } from "@/lib/legalDraft";
+import { reviewExistingOrg } from "@/lib/orgs";
 import { ALLEGATIONS, LEGAL_STATUSES } from "@/lib/schemas";
 import { effectiveStatus, orgScore } from "@/lib/scoring";
 import { changeVaultPassword, checkSecret, createVault, hashSecret, isLocked, nameKey, newAccessCode, openCode, registerFailure, sealCode } from "@/lib/security";
-import { audit, readDb, supabaseConfigured, updateDb, type DB } from "@/lib/store";
+import { audit, readDb, supabaseConfigured, updateDb, vaultOf, type DB } from "@/lib/store";
 
 async function requireAdmin(db: DB) {
   const me = await getMe(db);
@@ -18,7 +20,7 @@ export async function GET() {
   const db = await readDb();
   if (!(await requireAdmin(db))) return Response.json({ error: "Admins only" }, { status: 403 });
   const now = Date.now();
-  const vault = db.settings.find((s) => s.id === "vault");
+  const vault = vaultOf(db);
   return Response.json({
     orgs: db.orgs.map((o) => {
       const acc = db.accounts.find((a) => a.orgId === o.id);
@@ -66,7 +68,11 @@ const Act = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("legal_delete"), id: z.string() }),
   z.object({ type: z.literal("test_email") }),
+  z.object({ type: z.literal("legal_draft"), orgId, incidentCodes: z.array(z.string().max(20)).max(50), allegations: z.array(z.string().max(100)).max(10), notes: z.string().max(3000).default("") }),
+  z.object({ type: z.literal("org_reverify"), orgId }),
 ]);
+
+export const maxDuration = 60;
 
 export async function POST(req: Request) {
   const db0 = await readDb();
@@ -76,6 +82,22 @@ export async function POST(req: Request) {
   if (!parsed.success) return Response.json({ error: parsed.error.issues[0]?.message ?? "Invalid request" }, { status: 400 });
   const a = parsed.data;
   const actor = me.email;
+  if (a.type === "legal_draft") {
+    const draft = await draftComplaint(db0, a.orgId, a.incidentCodes, a.allegations, a.notes);
+    return draft ? Response.json(draft) : Response.json({ error: "The AI couldn't write a draft right now" }, { status: 502 });
+  }
+  if (a.type === "org_reverify") {
+    const org = db0.orgs.find((o) => o.id === a.orgId);
+    if (!org) return Response.json({ error: "Organisation not found" }, { status: 404 });
+    const review = await reviewExistingOrg(org);
+    if (!review) return Response.json({ error: "AI verification is unavailable right now" }, { status: 502 });
+    await updateDb((d) => {
+      const o = d.orgs.find((x) => x.id === a.orgId);
+      if (o) o.aiReview = review;
+      audit(d, actor, "org_ai_reverified", a.orgId, review.verdict);
+    });
+    return Response.json({ review });
+  }
   if (a.type === "test_email") {
     const r = await sendMail(me.email, "PawSaathi test email", ["This is a test email from your PawSaathi admin panel.", "If you can read this, organisation access codes, reporter codes and case updates will be delivered."], { label: "Open the admin panel", url: `${appUrl(req)}/admin` });
     return r.sent ? Response.json({ ok: true, to: me.email }) : Response.json({ error: r.error }, { status: 502 });
@@ -86,7 +108,7 @@ export async function POST(req: Request) {
   const fresh = a.type === "regenerate_code" ? newAccessCode() : "";
 
   const r: R = await updateDb((db): R => {
-    const vault = db.settings.find((s) => s.id === "vault");
+    const vault = vaultOf(db);
     const org = "orgId" in a ? db.orgs.find((o) => o.id === a.orgId) : undefined;
     if ("orgId" in a && !org) return { error: "Organisation not found", status: 404 };
     const now = new Date().toISOString();

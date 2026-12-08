@@ -94,3 +94,21 @@ export function RouteMap({ animal, org, orgName, progress }: { animal: { lat: nu
 
   return <div><div ref={box} className="h-48 w-full overflow-hidden rounded-xl" /><p className="mt-1 text-[10px] text-slate-400">{MAP_CREDIT}</p></div>;
 }
+
+/** Hotspots as circles sized by risk, rescue teams as green dots. */
+export function HotspotMap({ spots, teams }: { spots: { id: string; lat: number; lng: number; risk: number; area: string; count: number }[]; teams: { id: string; name: string; lat: number; lng: number }[] }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const map = new maplibregl.Map({ container: box.current!, style: MAP_STYLE.light, center: BENGALURU, zoom: 10.5, attributionControl: false });
+    map.on("load", () => {
+      map.addSource("spots", { type: "geojson", data: { type: "FeatureCollection", features: spots.map((s) => ({ type: "Feature", properties: { risk: s.risk, label: `${s.area} (${s.count})` }, geometry: { type: "Point", coordinates: [s.lng, s.lat] } })) } });
+      map.addLayer({ id: "spots", type: "circle", source: "spots", paint: { "circle-radius": ["interpolate", ["linear"], ["get", "risk"], 1, 8, 20, 30], "circle-color": "#dc2626", "circle-opacity": 0.35, "circle-stroke-color": "#dc2626", "circle-stroke-width": 1.5 } });
+      map.addSource("teams", { type: "geojson", data: { type: "FeatureCollection", features: teams.map((t) => ({ type: "Feature", properties: { name: t.name }, geometry: { type: "Point", coordinates: [t.lng, t.lat] } })) } });
+      map.addLayer({ id: "teams", type: "circle", source: "teams", paint: { "circle-radius": 5, "circle-color": "#0f766e", "circle-stroke-color": "#fff", "circle-stroke-width": 2 } });
+      const pts = [...spots, ...teams];
+      if (pts.length > 1) map.fitBounds([[Math.min(...pts.map((p) => p.lng)), Math.min(...pts.map((p) => p.lat))], [Math.max(...pts.map((p) => p.lng)), Math.max(...pts.map((p) => p.lat))]], { padding: 40, duration: 0 });
+    });
+    return () => map.remove();
+  }, [spots, teams]);
+  return <div><div ref={box} className="h-80 w-full overflow-hidden rounded-xl" /><p className="mt-1 text-[10px] text-slate-400">Red: hotspots (bigger = higher risk). Green: rescue teams. Map data © OpenStreetMap contributors</p></div>;
+}

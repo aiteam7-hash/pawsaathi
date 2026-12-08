@@ -2,7 +2,7 @@ import { getMe, isAdminEmail } from "@/lib/auth";
 import { appUrl, mailConfigured, sendMail } from "@/lib/mail";
 import { orgFromRegistration, RegisterInput, reviewRegistration } from "@/lib/orgs";
 import { hashSecret, nameKey, newAccessCode, sealCode } from "@/lib/security";
-import { audit, readDb, updateDb } from "@/lib/store";
+import { audit, readDb, updateDb, vaultOf } from "@/lib/store";
 
 /**
  * Org sign-up, after Google sign-in. Blacklisted names/emails are refused. The org starts "pending" until an admin
@@ -31,7 +31,7 @@ export async function POST(req: Request) {
 
   const result = await updateDb((db) => {
     if (db.accounts.some((a) => a.email === me.email)) return { error: "This Google account already has an organisation" };
-    const vault = db.settings.find((s) => s.id === "vault");
+    const vault = vaultOf(db);
     const org = orgFromRegistration(orgId, me.email, input);
     org.aiReview = aiReview;
     db.orgs.push(org);

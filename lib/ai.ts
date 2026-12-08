@@ -25,7 +25,7 @@ Return only the structured fields:
   approach: up to 3 short safety lines for the rescuers' approach (e.g. "Approach from the side away from traffic", "Keep the snake in sight from 2 metres"). Never medical or treatment advice.
 The description may be in English, Hindi, Kannada or a mix; always answer in English.`;
 
-export async function analyseReport(report: Report): Promise<Analysis> {
+export async function analyseReport(report: Report, only?: "claude" | "gemini"): Promise<Analysis> {
   const at = new Date().toISOString();
   const demo = () => ({ ...demoAnalyse(report.description, !!report.locationText), status: "done" as const, source: "demo-rules" as const, at });
   if (process.env.AI_MODE === "demo") return demo();
@@ -34,13 +34,17 @@ export async function analyseReport(report: Report): Promise<Analysis> {
     system: SYSTEM,
     image: report.photo,
     schema: AnalysisOutput,
+    only,
     text: `${hasImg ? "The photo above was taken by the reporter." : "No photo was provided."}
 Location note: ${report.locationText || "(none)"}
 <report>
 ${report.description || "(no description)"}
 </report>`,
   });
-  if (res.ok) return { ...normalise(res.data), status: "done", source: "ai", at, provider: res.provider };
+  if (res.ok) {
+    const { ms, costUsd, inputTokens, outputTokens } = res.usage;
+    return { ...normalise(res.data), status: "done", source: "ai", at, provider: res.provider, usage: { ms, costUsd, inputTokens, outputTokens } };
+  }
   // No AI keys at all: run the labelled demo analyser so the app still works offline.
   if (res.noProvider) return demo();
   return { status: "failed", source: "ai", at, error: res.error };

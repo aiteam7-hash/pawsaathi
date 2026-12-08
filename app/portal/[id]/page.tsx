@@ -1,4 +1,7 @@
 "use client";
+import { Volume2 } from "lucide-react";
+import { LANGUAGES } from "@/lib/languages";
+import { speak } from "../../voice";
 import { RequireRole } from "../../account";
 import { AlertTriangle, Check, ClipboardCheck, ExternalLink, HeartPulse, Inbox, Loader2, MapPin, Phone, Siren, Truck, X } from "lucide-react";
 import dynamic from "next/dynamic";
@@ -309,6 +312,7 @@ function CaseSide({ inc, org, now }: { inc: IncidentView; org: Org; now: number 
       {inc.eta && <p className="tabular rounded-lg bg-sky-50 px-3 py-2 text-sm font-medium text-sky-900">{inc.eta.arrived ? "On site" : `ETA about ${inc.eta.minutes} min`}, {inc.eta.distanceKm.toFixed(1)} km by road <span className="font-normal text-sky-700">(estimate)</span></p>}
       {r.lat !== undefined && r.lng !== undefined ? <RouteMap animal={{ lat: r.lat, lng: r.lng }} org={org} orgName={org.name} progress={inc.status === "en_route" ? inc.eta?.progress : undefined} /> : <p className="text-sm text-slate-500">No map pin. Use the address below.</p>}
       <ResponderBrief analysis={inc.analysis} />
+      <VoiceBrief inc={inc} />
       <dl className="space-y-1.5 text-sm">
         <div><dt className="inline text-slate-500">Address: </dt><dd className="inline">{r.locationText || "Not typed"}{r.pincode && `, PIN ${r.pincode}`}</dd></div>
         <div><dt className="inline text-slate-500">Animal: </dt><dd className="inline">{a ? `${SPECIES_LABEL[a.species]}, ${a.incidentType.replace("_", " ")}` : "Unclear"}</dd></div>
@@ -361,4 +365,34 @@ function WardRow({ inc, orgId, now, busy, act }: { inc: IncidentView; orgId: str
 
 export default function PartnerPortal(props: Parameters<typeof PartnerPortalInner>[0]) {
   return <RequireRole roles={["admin", "org"]} as="org"><PartnerPortalInner {...props} /></RequireRole>;
+}
+
+/** The handoff brief read aloud in the team's language (Sarvam), so the driver can listen instead of reading. */
+function VoiceBrief({ inc }: { inc: IncidentView }) {
+  const [lang, setLang] = useState("hi-IN");
+  const [busy, setBusy] = useState(false);
+  const [text, setText] = useState<string>();
+  return (
+    <div className="rounded-lg bg-violet-50 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" disabled={busy} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-violet-700 px-3 text-sm font-medium text-white hover:bg-violet-800 disabled:opacity-60" onClick={async () => {
+          setBusy(true);
+          try {
+            const r = await fetch("/api/voice/brief", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ incidentId: inc.id, language: lang }) });
+            const d = await r.json();
+            if (!r.ok) throw new Error(d.error);
+            setText(d.text);
+            if (d.audio) {
+              const audio = new Audio(`data:${d.mime};base64,${d.audio}`);
+              await audio.play();
+            } else await speak(d.text, lang);
+          } catch (e) { toast.error(e instanceof Error ? e.message : "Couldn't play the brief"); } finally { setBusy(false); }
+        }}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Volume2 className="h-4 w-4" />} Play voice brief</button>
+        <select value={lang} onChange={(e) => setLang(e.target.value)} aria-label="Brief language" className="min-h-10 rounded-lg border border-violet-200 bg-white px-2 text-sm">
+          {LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.native}</option>)}
+        </select>
+      </div>
+      {text && <p className="mt-2 text-sm text-violet-950">{text}</p>}
+    </div>
+  );
 }

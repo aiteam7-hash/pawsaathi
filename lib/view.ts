@@ -63,4 +63,4 @@ export function publicView(v: IncidentView) {
 export type PublicIncidentView = ReturnType<typeof publicView>;
 
 /** An org as the public may see it: no owner email, admin notes or AI review. */
-export const publicOrg = ({ ownerEmail: _e, scoreAdjustments: _s, aiReview: _a, statusReason: _r, ...o }: Org) => o;
+export const publicOrg = ({ ownerEmail: _e, scoreAdjustments: _s, aiReview: _a, statusReason: _r, certificate: _c, ...o }: Org) => o;
