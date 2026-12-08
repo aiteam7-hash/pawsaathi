@@ -42,11 +42,11 @@ export function supabase() {
   return (sb ??= createClient(url, key, { auth: { flowType: "pkce", detectSessionInUrl: false, persistSession: true } }));
 }
 
-export async function signInWithGoogle(as: "org" | "user", next?: string) {
+export async function signInWithGoogle(as: "org" | "user", next?: string, remember = true) {
   const client = supabase();
   if (!client) throw new Error("Google sign-in isn't configured yet");
   // Keep the redirect URL plain (no query string) so it exactly matches Supabase's allow-list; remember the rest here.
-  try { sessionStorage.setItem("ps:signin", JSON.stringify({ as, next })); } catch {}
+  try { sessionStorage.setItem("ps:signin", JSON.stringify({ as, next, remember })); } catch {}
   const { error } = await client.auth.signInWithOAuth({ provider: "google", options: { redirectTo: `${location.origin}/auth/callback`, queryParams: { prompt: "select_account" } } });
   if (error) throw error;
 }
@@ -58,7 +58,7 @@ export async function signOut() {
 }
 
 /** What the person chose before going to Google (citizen/organisation, and where they were heading). */
-export function takeSigninIntent(): { as?: string; next?: string } {
+export function takeSigninIntent(): { as?: string; next?: string; remember?: boolean } {
   try {
     const v = JSON.parse(sessionStorage.getItem("ps:signin") ?? "{}");
     sessionStorage.removeItem("ps:signin");

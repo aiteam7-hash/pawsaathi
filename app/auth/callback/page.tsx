@@ -36,12 +36,12 @@ function Callback() {
         if (!session) await new Promise((r) => setTimeout(r, 300));
       }
       if (!session) return setError("Sign-in didn't complete. Please try again.");
-      const r = await fetch("/api/auth/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ accessToken: session.access_token }) });
+      const intent = takeSigninIntent();
+      const r = await fetch("/api/auth/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ accessToken: session.access_token, remember: intent.remember ?? true }) });
       await client.auth.signOut({ scope: "local" }).catch(() => undefined);
       if (!r.ok) return setError((await r.json().catch(() => ({}))).error ?? "Sign-in failed");
       const { me } = await fetch("/api/auth/me", { cache: "no-store" }).then((x) => x.json());
       if (!me) return setError("Signed in with Google, but the server couldn't start your session. Please try again.");
-      const intent = takeSigninIntent();
       const next = intent.next || params.get("next");
       // Don't send a non-admin to /admin just because they started there.
       window.location.replace(next && !(next.startsWith("/admin") && me.role !== "admin") ? next : homeFor(me, intent.as ?? params.get("as")));

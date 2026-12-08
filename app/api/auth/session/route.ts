@@ -5,8 +5,8 @@ import { authConfig } from "@/lib/authConfig";
 import { audit, updateDb } from "@/lib/store";
 
 const Body = z.union([
-  z.object({ accessToken: z.string().min(20) }),
-  z.object({ devEmail: z.string().trim().toLowerCase().email(), devName: z.string().trim().max(80).optional() }),
+  z.object({ accessToken: z.string().min(20), remember: z.boolean().default(true) }),
+  z.object({ devEmail: z.string().trim().toLowerCase().email(), devName: z.string().trim().max(80).optional(), remember: z.boolean().default(true) }),
 ]);
 
 /** Exchanges a Supabase (Google) access token for our own session cookie. Dev login only works without Supabase, outside production. */
@@ -28,7 +28,7 @@ export async function POST(req: Request) {
     user = { email: parsed.data.devEmail, name: parsed.data.devName || parsed.data.devEmail.split("@")[0] };
   }
 
-  await setSession(user);
+  await setSession(user, parsed.data.remember);
   await updateDb((db) => {
     const acc = db.accounts.find((a) => a.email === user.email);
     if (acc) acc.lastLoginAt = new Date().toISOString();

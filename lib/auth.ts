@@ -13,7 +13,6 @@ import type { DB } from "./store";
  */
 const SESSION = "ps_session";
 const DEVICE = "ps_org_device";
-const WEEK = 7 * 24 * 3600;
 
 type SessionPayload = { email: string; name?: string; picture?: string };
 type DevicePayload = { email: string; cv: number };
@@ -21,10 +20,12 @@ type DevicePayload = { email: string; cv: number };
 export const adminEmails = () => (process.env.ADMIN_EMAILS ?? "").split(/[,;\s]+/).map((e) => e.trim().replace(/^["']|["']$/g, "").toLowerCase()).filter(Boolean);
 export const isAdminEmail = (email: string) => adminEmails().includes(email.toLowerCase());
 
-const cookieOpts = (maxAge: number) => ({ httpOnly: true, sameSite: "lax" as const, secure: process.env.NODE_ENV === "production", path: "/", maxAge });
+const cookieOpts = (maxAge?: number) => ({ httpOnly: true, sameSite: "lax" as const, secure: process.env.NODE_ENV === "production", path: "/", ...(maxAge ? { maxAge } : {}) });
 
-export async function setSession(p: SessionPayload) {
-  (await cookies()).set(SESSION, signToken({ ...p, email: p.email.toLowerCase() }, WEEK), cookieOpts(WEEK));
+/** remember: stay signed in for 30 days. Otherwise the cookie ends when the browser closes (and the token after 12 h). */
+export async function setSession(p: SessionPayload, remember = true) {
+  const ttl = remember ? 30 * 24 * 3600 : 12 * 3600;
+  (await cookies()).set(SESSION, signToken({ ...p, email: p.email.toLowerCase() }, ttl), cookieOpts(remember ? ttl : undefined));
 }
 export async function clearSession() {
   (await cookies()).delete(SESSION);
