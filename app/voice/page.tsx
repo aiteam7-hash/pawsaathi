@@ -58,20 +58,28 @@ export default function VoicePage() {
 
   const fileReport = async (all: Turn[], reportText: string, place: string | null) => {
     setPhase("sending");
-    const transcript = all.map((t) => `${t.role === "caller" ? "Caller" : "Agent"}: ${t.text}`).join("\n");
+    // The rescue team gets the AI's English summary plus the caller's own words (original language).
+    const said = all.filter((t) => t.role === "caller").map((t) => `"${t.text}"`).join(" ");
     const r = await fetch("/api/incidents", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ description: `${reportText}\n\n[Voice report transcript]\n${transcript}`.slice(0, 2000), locationText: place ?? "", locationSource: point ? "gps" : "manual", ...(point ?? {}) }),
+      body: JSON.stringify({ description: `${reportText}\nCaller said (voice line): ${said}`.slice(0, 2000), locationText: place ?? "", locationSource: point ? "gps" : "manual", ...(point ?? {}) }),
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) { toast.error(d.error ?? "Couldn't file the report"); setPhase("idle"); return; }
     const code = d.incident.code as string;
     addMine(code);
     setCaseCode(code);
-    const msg = `Your case ID is ${code.split("").join(" ")}. ${d.dispatchedTo ? `We have alerted ${d.dispatchedTo}.` : "We are finding the nearest rescue team."} Please keep a safe distance.`;
+    const team = d.dispatchedTo ? `We have alerted ${String(d.dispatchedTo).replace(" (demo)", "")}.` : "We are finding the nearest rescue team.";
+    const msg = `Your case ID is ${code}. ${team} Please keep a safe distance.`;
     setTurns((t) => [...t, { role: "agent", text: msg }]);
     setPhase("speaking");
-    try { await speak(msg, lang, { translate: lang !== "en-IN" }); } catch { /* shown on screen */ }
+    try {
+      // Spoken and shown in the caller's language; ** keeps the case ID unchanged through translation.
+      await speak(msg.replace(code, `**${code}**`), lang, {
+        translate: lang !== "en-IN",
+        onText: (shown) => setTurns((t) => t.map((x, i) => (i === t.length - 1 ? { ...x, text: shown.replace(/\*\*/g, "") } : x))),
+      });
+    } catch { /* the English text is already on screen */ }
     setPhase("done");
   };
 

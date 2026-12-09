@@ -59,21 +59,23 @@ export default function Home() {
             <motion.p {...rise(1)} className="mt-6 max-w-md text-lg leading-relaxed text-slate-300">
               Take one photo and say what happened. The nearest team that can handle it gets the case in seconds, and you can follow every step until the animal is safe.
             </motion.p>
-            <motion.div {...rise(2)} className="mt-9 flex flex-col gap-3 sm:flex-row sm:items-center">
-              <Link href="/report" className="inline-flex items-center justify-center gap-2 rounded-full bg-teal-500 px-7 py-4 text-lg font-semibold text-[#03201d] transition hover:bg-teal-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-300">
-                <Camera className="h-5 w-5" /> Report an animal
-              </Link>
-              <Link href="/voice" className="inline-flex items-center justify-center gap-2 rounded-full border border-white/20 bg-white/5 px-6 py-4 text-lg font-semibold text-white backdrop-blur transition hover:bg-white/15">
-                <Mic className="h-5 w-5" /> Speak in your language
-              </Link>
+            <motion.div {...rise(2)} className="mt-9 flex flex-col gap-4">
+              <div className="flex flex-col gap-3 sm:flex-row">
+                <Link href="/report" className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-teal-500 px-7 py-4 text-lg font-semibold text-[#03201d] transition hover:bg-teal-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-300">
+                  <Camera className="h-5 w-5" /> Report an animal
+                </Link>
+                <Link href="/voice" className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full border border-white/20 bg-white/5 px-6 py-4 text-lg font-semibold text-white backdrop-blur transition hover:bg-white/15">
+                  <Mic className="h-5 w-5" /> Speak in your language
+                </Link>
+              </div>
               <form className="flex" onSubmit={(e) => { e.preventDefault(); if (code.trim()) router.push(`/track/${encodeURIComponent(code.trim().toUpperCase())}`); }}>
                 <label htmlFor="track-code" className="sr-only">Case code</label>
                 <input id="track-code" value={code} onChange={(e) => setCode(e.target.value)} placeholder="Case code, e.g. PS-1001"
                   className="w-44 rounded-l-full border border-white/15 bg-white/5 px-4 py-3 text-sm text-white placeholder:text-slate-400 backdrop-blur focus:border-teal-300 focus:outline-none" autoComplete="off" spellCheck={false} autoCapitalize="characters" />
-                <button className="rounded-r-full border border-l-0 border-white/15 bg-white/10 px-4 text-sm font-medium backdrop-blur transition hover:bg-white/20">Track a report</button>
+                <button className="whitespace-nowrap rounded-r-full border border-l-0 border-white/15 bg-white/10 px-4 text-sm font-medium backdrop-blur transition hover:bg-white/20">Track a report</button>
               </form>
             </motion.div>
-            <motion.p {...rise(3)} className="mt-6 text-sm text-slate-400">No sign-up needed in an emergency. Works in English, Hindi and Kannada.</motion.p>
+            <motion.p {...rise(3)} className="mt-6 text-sm text-slate-400">No sign-up needed in an emergency. Speak or type in 11 Indian languages.</motion.p>
           </div>
         </div>
         <p className="pb-4 text-center text-[11px] text-slate-400">Star field rendered live on your GPU with vgpu. Move your pointer over it.</p>
